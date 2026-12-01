@@ -5,7 +5,7 @@ import { authorize } from "../guardrails/policy.js";
 import type { Router } from "../router/index.js";
 import { createSlackReader, type SlackReader, type SlackWebApi } from "../tools/slack.js";
 import type { Notifier, ReplyTarget, Task } from "../task.js";
-import { Dedupe } from "./dedupe.js";
+import { Dedupe, type EventDedupe } from "./dedupe.js";
 import { isDmMessage, type MaybeDm } from "./dm.js";
 import { Inflight } from "./inflight.js";
 import { stripMention } from "./mention.js";
@@ -19,7 +19,7 @@ export interface SlackDeps {
   slack: SlackReader;
 }
 
-export function createSlack(cfg: Config, log: Logger, makeRouter: (d: SlackDeps) => Router) {
+export function createSlack(cfg: Config, log: Logger, makeRouter: (d: SlackDeps) => Router, dedupe: EventDedupe = new Dedupe()) {
   const health = (_req: unknown, res: { writeHead(c: number): unknown; end(b: string): unknown }) => {
     res.writeHead(200);
     res.end("ok");
@@ -74,7 +74,6 @@ export function createSlack(cfg: Config, log: Logger, makeRouter: (d: SlackDeps)
   };
   const slack = createSlackReader(app.client as unknown as SlackWebApi, { token: cfg.secrets.slackBotToken });
   const router = makeRouter({ notifier, slack });
-  const dedupe = new Dedupe();
   const inflight = new Inflight();
 
   /** Best-effort Slack call: log and swallow so one failed post never becomes an unhandled rejection. */
@@ -141,7 +140,7 @@ export function createSlack(cfg: Config, log: Logger, makeRouter: (d: SlackDeps)
         } catch (err) {
           log.error({ err, taskId: task.id }, "task failed");
           // Let a retry of this event run again instead of dropping it as a duplicate.
-          dedupe.forget(eventId);
+          await dedupe.forget(eventId);
           await safely(
             "reply",
             () => notifier.reply(reply, "Something went wrong handling that. It has been logged."),
@@ -157,7 +156,7 @@ export function createSlack(cfg: Config, log: Logger, makeRouter: (d: SlackDeps)
     const eventId = (body as { event_id?: string }).event_id ?? `${event.channel}:${event.ts}`;
     const user = event.user;
     if (!user || !context.botUserId) return;
-    if (dedupe.isDuplicate(eventId)) return;
+    if (await dedupe.isDuplicate(eventId)) return;
 
     await runTask({
       eventId,
@@ -176,7 +175,7 @@ export function createSlack(cfg: Config, log: Logger, makeRouter: (d: SlackDeps)
     const e = event as unknown as MaybeDm;
     if (!isDmMessage(e)) return;
     const eventId = (body as { event_id?: string }).event_id ?? `${e.channel}:${e.ts}`;
-    if (dedupe.isDuplicate(eventId)) return;
+    if (await dedupe.isDuplicate(eventId)) return;
 
     await runTask({
       eventId,

@@ -6,7 +6,7 @@ import { JOB_CALLERS, type Config } from "../config/index.js";
 import type { McpHub } from "../mcp/index.js";
 import { EXEC_TOOL, skillExecTool, type SkillExecutor } from "../sandbox/index.js";
 import { SkillPackIndex, loadSkillPacks, packsVersion, type SkillPack } from "../tools/skillpacks.js";
-import { RunManager } from "./manager.js";
+import { RunManager, type SessionLock } from "./manager.js";
 import { PiAgentRunner } from "./pi-runner.js";
 import type { RunInput } from "./types.js";
 
@@ -54,6 +54,7 @@ export function createRunManager(
     guard?: ToolGuard;
     /** Command execution behind the sandbox tool guard; a run gets `run_skill_command` only when one of its packs can run something. */
     executor?: SkillExecutor;
+    sessionLock?: SessionLock;
   },
 ): RunManager {
   const a = cfg.agent;
@@ -115,6 +116,7 @@ export function createRunManager(
     finalReserveSec: a.finalReserveSec,
     botName: cfg.bot.name,
     captureContent: cfg.telemetry.captureContent,
+    ...(deps.sessionLock && { sessionLock: deps.sessionLock }),
     log: deps.log,
   });
 }

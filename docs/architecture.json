@@ -324,6 +324,20 @@
       ]
     },
     {
+      "id": "redis",
+      "type": "external",
+      "label": "Redis",
+      "sublabel": "dedupe · session locks",
+      "pos": [
+        1340,
+        330
+      ],
+      "size": [
+        200,
+        56
+      ]
+    },
+    {
       "id": "outbox",
       "type": "backend",
       "label": "Outbox",
@@ -530,6 +544,24 @@
       "label": "lease · period records",
       "fromSide": "top",
       "toSide": "top"
+    },
+    {
+      "id": "s1",
+      "from": "gateway",
+      "to": "redis",
+      "label": "event seen?",
+      "fromSide": "top",
+      "toSide": "left",
+      "variant": "dashed"
+    },
+    {
+      "id": "s2",
+      "from": "agentrt",
+      "to": "redis",
+      "label": "session lock",
+      "fromSide": "bottom",
+      "toSide": "left",
+      "variant": "dashed"
     },
     {
       "id": "r4",

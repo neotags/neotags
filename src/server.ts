@@ -23,6 +23,7 @@ import type { Slots } from "./sandbox/slots.js";
 import { allSkills, selectSkills } from "./skills/registry.js";
 import { startTelemetry } from "./telemetry/index.js";
 import { setAgentVersions } from "./telemetry/spans.js";
+import { createRedis, RedisDedupe, RedisSessionLock } from "./state/redis.js";
 import { HttpOnyxClient, type OnyxClient } from "./tools/onyx.js";
 
 // Kubernetes sends SIGTERM then waits terminationGracePeriodSeconds (default 30s) before SIGKILL.
@@ -68,6 +69,11 @@ if (cfg.onyx.baseUrl) {
   });
 } else log.warn("onyx.baseUrl is not set; knowledge collection is disabled");
 
+// Shared across replicas when configured; otherwise dedupe and session locks stay in this Pod.
+const pod = process.env.POD_NAME || hostname();
+const redis = cfg.secrets.redisUrl ? createRedis(cfg.secrets.redisUrl, cfg.bot.name, log) : undefined;
+const sessionLock = redis && new RedisSessionLock(redis, log);
+
 const skills = selectSkills(allSkills(), cfg.skills.disabled);
 log.info({ skills: skills.map((s) => s.name), disabled: cfg.skills.disabled }, "skills registered");
 
@@ -99,6 +105,7 @@ const slackGateway = createSlack(cfg, log, ({ notifier, slack }) =>
         charsPerToken: cfg.llm.charsPerToken,
       },
   }),
+  redis && new RedisDedupe(redis, pod, log),
 );
 // Agent runs (the O2 entry and routines' internal API): MCP tools, the sandbox and the skill packs behind the run
 // manager. Both share the in-cluster port (o2Gateway.port), routed by path.
@@ -140,6 +147,8 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
     log.warn("agent runs still going after agent.drainSec were aborted");
     code = 1;
   }
+  await sessionLock?.releaseAll();
+  redis?.disconnect();
   await port?.close();
   await mcp?.close().catch((err: unknown) => log.warn({ err }, "failed to close MCP clients"));
   if (telemetry) {
@@ -167,7 +176,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled) {
     log.info({ versions }, "agent versions");
     mcp = await startMcp(cfg, log);
     const executor = createSkillExecutor(cfg, index, log);
-    runs = createRunManager(cfg, { gateway, index, log, mcp, executor });
+    runs = createRunManager(cfg, { gateway, index, log, mcp, executor, ...(sessionLock && { sessionLock }) });
     const routes: Record<string, Route> = {};
     let jobSlots: Slots | undefined;
     if (cfg.o2Gateway.enabled) routes["/o2_agent/"] = createO2Gateway({ cfg: cfg.o2Gateway, key: cfg.secrets.o2AgentKey!, runs, log }).route;
@@ -196,7 +205,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled) {
           jobs,
           executor,
           types: routineTypes(index),
-          holder: process.env.POD_NAME || hostname(),
+          holder: pod,
           log,
           isDraining: () => r.isDraining,
         });

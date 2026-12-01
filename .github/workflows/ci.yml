@@ -16,6 +16,13 @@ jobs:
   test:
     name: test
     runs-on: ubuntu-latest
+    # test/shared-state.test.ts runs against it.
+    services:
+      valkey:
+        image: valkey/valkey:8.1-alpine@sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc
+        ports: ["6379:6379"]
+    env:
+      NEOTAGS_TEST_REDIS_URL: redis://127.0.0.1:6379
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

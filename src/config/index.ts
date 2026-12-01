@@ -352,6 +352,9 @@ const fileSchema = z.object({
   // Where routines keep their period records (lease, run.json, data, bundle, delivery results), under jobs/.
   // Credentials come from the AWS SDK's default chain (IRSA in the cluster), never from this file.
   artifacts: artifactsSchema,
+  // Slack event dedupe and the one-run-per-session lock across replicas (docs/design/004-shared-state.md). The URL
+  // (rediss:// for TLS, with the password) comes from the env var named here. Unset: both stay in this Pod's memory.
+  redis: z.object({ urlFromEnv: z.string().min(1) }).optional(),
   // LLM traces over OTLP (OpenObserve, Langfuse, an OTel collector). The exporter is configured with the standard
   // OTEL_EXPORTER_OTLP_* env vars; tracing is off unless an endpoint is set.
   telemetry: z
@@ -401,6 +404,8 @@ export interface Secrets {
   jobKeys?: Partial<Record<JobCaller, string>>;
   /** The Outbox's Confluence account (CONFLUENCE_EMAIL, CONFLUENCE_WRITE_TOKEN, both set); routines' Confluence targets need it. */
   confluence?: { email: string; token: string };
+  /** From redis.urlFromEnv; set when redis is configured. */
+  redisUrl?: string;
 }
 
 export type Config = z.infer<typeof fileSchema> & { secrets: Secrets };
@@ -484,6 +489,7 @@ export function loadConfig(
       o2AgentKey,
       jobKeys: file.jobsApi.enabled ? jobKeys(env, file.jobsApi.callers, o2AgentKey) : undefined,
       ...(confluence && { confluence }),
+      ...(file.redis && { redisUrl: required(env, file.redis.urlFromEnv) }),
     },
   };
 }

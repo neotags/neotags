@@ -44,6 +44,20 @@ export interface RunManagerOptions {
   botName?: string;
   /** Put the question and the answer on the run's trace span (telemetry.captureContent), redacted. */
   captureContent?: boolean;
+  /** One run per session across Pods, on top of this Pod's own; without it only this Pod's applies. */
+  sessionLock?: SessionLock;
+  /** How soon a run whose session is busy on another Pod asks for the lock again (default 1s). */
+  lockRetryMs?: number;
+}
+
+/** A session lock shared by every Pod (RedisSessionLock, src/state/redis.ts). */
+export interface SessionLock {
+  /** False when another run holds it. True when it cannot be checked: the run goes ahead under this Pod's own lock. */
+  acquire(sessionId: string, runId: string): Promise<boolean>;
+  /** Drops the lock only if `runId` holds it. */
+  release(sessionId: string, runId: string): Promise<void>;
+  /** Every lock this process holds (shutdown). */
+  releaseAll(): Promise<void>;
 }
 
 export type SubmitResult =
@@ -72,6 +86,10 @@ interface Run {
   startedAt?: number;
   ahead?: number;
   timer?: NodeJS.Timeout;
+  /** Asking the shared session lock; its slot is held meanwhile. */
+  locking?: boolean;
+  /** Its session is busy on another Pod; asks again on the next retry. */
+  waitingLock?: boolean;
   /** Finishes a run whose runner ignores the abort, so its slot and session lock are not held forever. */
   backstop?: NodeJS.Timeout;
   /** invoke_agent: from start to finish; the runner's chat and tool spans are its children. */
@@ -86,12 +104,13 @@ const ZERO = { steps: 0, toolCalls: 0, usage: { inputTokens: 0, outputTokens: 0 
 type Finished = Omit<RunResult, "id" | "sessionId" | "durationMs" | "traceId">;
 /** After an abort, how long a runner gets to return before the run is finished without it. */
 const ABORT_GRACE_MS = 10_000;
+const LOCK_RETRY_MS = 1000;
 
 /**
  * Owns every agent run: the state machine (queued → running → done | failed | cancelled | budget_exhausted),
  * a global concurrency limit, one run per session at a time, per-user rate limits, budgets, cancellation and
- * draining on shutdown. State is in process memory (single replica); the interface is what a Redis-backed
- * version would keep.
+ * draining on shutdown. The queue, slots and rate limits are this Pod's; with `sessionLock` the session lock also
+ * holds across Pods.
  */
 export class RunManager {
   private queue: Run[] = [];
@@ -101,6 +120,7 @@ export class RunManager {
   private exempt: Set<string>;
   private draining = false;
   private selfLimited: ReadonlySet<RunSource>;
+  private retry: NodeJS.Timeout | undefined;
 
   constructor(private o: RunManagerOptions) {
     this.limiter = new RateLimiter({ limit: o.perUserPerHour, windowMs: 3600_000, ...(o.now && { now: o.now }) });
@@ -117,10 +137,11 @@ export class RunManager {
     return !this.selfLimited.has(run.input.source);
   }
 
-  /** Running runs that hold one of `concurrency`. */
+  /** Runs that hold one of `concurrency`: running, or asking the shared session lock. */
   private pooledRunning(): number {
     let n = 0;
     for (const r of this.running.values()) if (this.pooled(r)) n++;
+    for (const r of this.queue) if (r.locking && this.pooled(r)) n++;
     return n;
   }
 
@@ -130,7 +151,7 @@ export class RunManager {
 
   /** Runs of the shared pool (`concurrency`): self-limited sources are not counted. */
   stats(): { running: number; queued: number } {
-    return { running: this.pooledRunning(), queued: this.queue.filter((r) => this.pooled(r)).length };
+    return { running: this.pooledRunning(), queued: this.queue.filter((r) => this.pooled(r) && !r.locking).length };
   }
 
   submit(input: RunInput, observer: RunObserver = {}): SubmitResult {
@@ -194,6 +215,7 @@ export class RunManager {
    */
   async drain(timeoutMs: number): Promise<boolean> {
     this.draining = true;
+    clearTimeout(this.retry);
     for (const r of [...this.queue]) {
       this.dequeue(r);
       this.finish(r, { state: "cancelled", answer: notice("shutting_down", r.input.question), reason: "shutting down", errorType: "interrupted", ...ZERO });
@@ -232,13 +254,20 @@ export class RunManager {
 
   private schedule(): void {
     let pooled = this.pooledRunning();
+    // Sessions with a run waiting for another Pod: later runs of theirs stay behind it.
+    const waiting = new Set<string>();
     for (const run of [...this.queue]) {
+      if (run.locking) continue;
+      if (run.waitingLock) {
+        waiting.add(run.input.sessionId);
+        continue;
+      }
       // A full pool holds back only its own runs: a self-limited run behind them may still start.
       if (this.pooled(run) && pooled >= this.o.concurrency) continue;
-      if (this.busySessions.has(run.input.sessionId)) continue;
-      this.dequeue(run);
+      if (this.busySessions.has(run.input.sessionId) || waiting.has(run.input.sessionId)) continue;
       const cd = run.input.credentialDeadline;
       if (cd && cd.at - this.now() < cd.minMs) {
+        this.dequeue(run);
         // Not run: its tool calls would fail on the expired credential halfway. Async, so a run is never done
         // before submit() returns its handle.
         queueMicrotask(() =>
@@ -247,17 +276,59 @@ export class RunManager {
         continue;
       }
       if (this.pooled(run)) pooled++;
-      this.start(run);
+      if (this.o.sessionLock) this.lockThenStart(run, this.o.sessionLock);
+      else {
+        this.dequeue(run);
+        this.start(run);
+      }
     }
     // Positions within a run's own pool: a self-limited run never delays a pooled one, nor the other way round.
     const before = { pooled: 0, self: 0 };
     for (const run of this.queue) {
+      if (run.locking) continue;
       const pool = this.pooled(run) ? "pooled" : "self";
       const ahead = before[pool]++;
       if (run.ahead === ahead) continue;
       run.ahead = ahead;
       run.observer.queued?.({ runId: run.id, ahead });
     }
+  }
+
+  /** Starts the run once the shared lock is its; until then it keeps its place in the queue and its slot. */
+  private lockThenStart(run: Run, lock: SessionLock): void {
+    const { sessionId } = run.input;
+    run.locking = true;
+    this.busySessions.add(sessionId);
+    void lock
+      .acquire(sessionId, run.id)
+      .then((got) => {
+        run.locking = false;
+        if (run.state === "queued" && got) {
+          this.dequeue(run);
+          this.start(run);
+        } else {
+          this.busySessions.delete(sessionId);
+          // Cancelled or drained while asking.
+          if (got) void lock.release(sessionId, run.id);
+          else if (run.state === "queued") {
+            run.waitingLock = true;
+            this.retryLater();
+          }
+        }
+        this.schedule();
+      })
+      // Off submit()'s stack: a throw here would otherwise be an unhandled rejection and end the process.
+      .catch((err: unknown) => this.finish(run, this.fromError(run, err)));
+  }
+
+  private retryLater(): void {
+    if (this.retry || this.draining) return;
+    this.retry = setTimeout(() => {
+      this.retry = undefined;
+      for (const r of this.queue) r.waitingLock = false;
+      this.schedule();
+    }, this.o.lockRetryMs ?? LOCK_RETRY_MS);
+    this.retry.unref();
   }
 
   private start(run: Run): void {
@@ -346,7 +417,11 @@ export class RunManager {
     if (run.timer) clearTimeout(run.timer);
     if (run.backstop) clearTimeout(run.backstop);
     const wasRunning = this.running.delete(run.id);
-    if (wasRunning) this.busySessions.delete(run.input.sessionId);
+    if (wasRunning) {
+      this.busySessions.delete(run.input.sessionId);
+      // Sent before the next run of the session asks: one connection keeps the order.
+      void this.o.sessionLock?.release(run.input.sessionId, run.id);
+    }
     run.state = finished.state;
     const traceId = run.span && spanTraceId(run.span);
     const result: RunResult = {
