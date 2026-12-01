@@ -2,11 +2,11 @@
 
 Status: **v1** · Date: 2026-11-19
 
-Routines are tasks neotags runs on its own, on a schedule (later on events), from configuration: `routines.<name>` names the skill packs a routine's runs may use, and later its trigger, steps and delivery targets. A Kubernetes CronJob only triggers a routine; the work, the model calls and the delivery happen in neotags. This document covers the first piece: one agent run for a routine, with a structured result, through `runJob` in process and `POST /internal/v1/runs` over HTTP. §6 adds the routines' configuration, their CronJobs and the `fire` command; §7 the `fire` endpoint, period records, leases and the pipeline engine; §8 delivery (the Outbox) and the owner's failure notices.
+Routines are tasks neotags runs on its own, on a schedule (later on events), from configuration: `routines.<name>` names the skill packs a routine's runs may use, and later its trigger, steps and delivery targets. A Kubernetes CronJob only triggers a routine; the work, the model calls and the delivery happen in neotags. This document covers the first piece: one agent run for a routine, with a structured result, through `runJob` in process and `POST /internal/v1/runs` over HTTP. §6 adds the routines' configuration, their CronJobs and the `fire` command; §7 the `fire` endpoint, period records, leases and the pipeline engine; §8 delivery (the Outbox) and the owner's failure notices; §9 the port's `/metrics`.
 
 ## 1. Transport and authentication
 
-The internal API is served under `/internal/v1/` on the in-cluster agent port (`o2Gateway.port`, 3001), next to the O2 gateway's `/o2_agent/` (`src/gateway/http.ts` routes by path prefix; anything under `/internal/` gets this API's error shape). `jobsApi.enabled` opens the port even when the O2 gateway is off.
+The internal API is served under `/internal/v1/` on the in-cluster agent port (`o2Gateway.port`, 3001), next to the O2 gateway's `/o2_agent/` (`src/gateway/http.ts` routes by path prefix; anything under `/internal/` gets this API's error shape, except the port's own 503 while draining, §9). `jobsApi.enabled` opens the port even when the O2 gateway is off.
 
 - `Authorization: Bearer <key>`; one key per caller in `jobsApi.callers` (`{ job: { keyFromEnv: MOOSE_JOB_KEY } }`), compared in constant time. The caller whose key matched is the run's `source` (`job` today); a `source` in the body is ignored.
 - Each route accepts only its own credential: `/internal/v1/*` never accepts O2's `x-o2-agent-key`, and `/o2_agent/*` never accepts a caller's Bearer key. Startup fails when a caller's key equals another caller's or O2's.
@@ -175,3 +175,18 @@ One log line at each step's start and end (`routine`, `period`, `step`, `duratio
 **Failure notices.** Each time a period's attempt fails (a step, the run, a delivery target, the deadline; the Job's retry and a `--force` are attempts of their own), and when it is delivered degraded (the classify run failed), one message in the routine's `owner.slack`: the routine, period, step, reason and run ids. A superseded or interrupted period sends none; a notice that cannot be sent is logged. When the bot itself is unreachable, only the CronJob's alerts tell.
 
 **Observability.** A span `deliver <sink>` per target under the period's root span (`neotags.delivery.target`, `.sink`, `.outcome`, `.steps` done in this attempt, `.failed_step`, `.link`), and one log line per target, `delivery target finished` (`routine`, `period`, `target`, `sink`, `outcome`, `steps`, `step`, `durationMs`, `link`, `reason`).
+
+## 9. Metrics: `GET /metrics`
+
+The agent port (`o2Gateway.port`, 3001) serves `GET /metrics` in the Prometheus text format, next to `/healthz`, without a key: the port is in-cluster only, behind the NetworkPolicy. Not on the Slack port, which is public in `events` mode. So there are metrics only where the port listens, with `o2Gateway.enabled` or `jobsApi.enabled`. They show this Pod's load and back a queueing alert; nothing scales on them. Every label value is fixed (no session, user or question), and the page is written by hand (`src/gateway/metrics.ts`), without a client library.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `neotags_runs` | gauge | `pool` (`agent` \| `job`), `state` (`running` \| `queued`) | `agent`: runs holding or waiting for one of `agent.concurrency.total` (the O2 entry). `job`: `jobsApi.concurrency` slots held or waited for; routine engine steps hold them too |
+| `neotags_run_capacity` | gauge | `pool` | `agent.concurrency.total`; `jobsApi.concurrency`, 0 with jobsApi off |
+| `neotags_draining` | gauge | | 1 from SIGTERM until exit |
+| `neotags_shared_state_errors_total` | counter | `op` (`dedupe` \| `session_lock`) | shared-state (Redis) errors the Pod fell back on; 0 until there is shared state |
+
+On SIGTERM the port keeps listening until the drain ends, so the drain shows on `/metrics`: `/metrics` and `/healthz` answer as before, every other path that has a route gets `503` `{"detail": {"code": "shutting_down", ...}}` with `Retry-After: 5`, and requests already open go on until their runs finish. Idle connections are closed and every response carries `Connection: close`, so a client's connection pool moves to a live Pod. `fire` treats the 503 as the bot being down and submits again.
+
+A Pod that stays full shows as `max(neotags_runs{pool="agent", state="queued"}) > 0` over several minutes.

@@ -8,6 +8,7 @@ import { CHAINS, inputBudgetTokens, llmConfigured, loadConfig } from "./config/i
 import { routinePackIssues } from "./config/routines.js";
 import { createPortServer, type PortServer, type Route } from "./gateway/http.js";
 import { createInternalApi } from "./gateway/internal.js";
+import { createMetrics } from "./gateway/metrics.js";
 import { createO2Gateway } from "./gateway/o2.js";
 import { ConfluenceApi, createOutbox, type SlackApi } from "./outbox/index.js";
 import { createRoutines, type Routines } from "./routines/period.js";
@@ -18,6 +19,7 @@ import { startMcp, type McpHub } from "./mcp/index.js";
 import { Router } from "./router/index.js";
 import { createJobRunner, createRunManager, entryVersions, loadConfiguredSkillPacks, type RunManager } from "./runs/index.js";
 import { createSkillExecutor } from "./sandbox/index.js";
+import type { Slots } from "./sandbox/slots.js";
 import { allSkills, selectSkills } from "./skills/registry.js";
 import { startTelemetry } from "./telemetry/index.js";
 import { setAgentVersions } from "./telemetry/spans.js";
@@ -111,7 +113,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   shuttingDown = true;
   log.info({ sig, ...(cause !== undefined && { err: cause }) }, "shutting down");
   let code = exitCode;
-  port?.stopAccepting();
+  port?.drain();
   try {
     await slackGateway.stop(); // stop accepting new events
   } catch (err) {
@@ -167,11 +169,13 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled) {
     const executor = createSkillExecutor(cfg, index, log);
     runs = createRunManager(cfg, { gateway, index, log, mcp, executor });
     const routes: Record<string, Route> = {};
+    let jobSlots: Slots | undefined;
     if (cfg.o2Gateway.enabled) routes["/o2_agent/"] = createO2Gateway({ cfg: cfg.o2Gateway, key: cfg.secrets.o2AgentKey!, runs, log }).route;
     if (cfg.jobsApi.enabled) {
       const g = gateway;
       const r = runs;
       const jobs = createJobRunner({ cfg, runs, log, modelAvailable: () => g.policy.steps("job").some((s) => s.breaker.state !== "open") });
+      jobSlots = jobs.slots;
       // The period records' store; config validation has made sure there is one when there are routines.
       const bucket = cfg.artifacts.s3?.bucket;
       if (bucket && Object.keys(cfg.routines).length > 0) {
@@ -199,7 +203,8 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled) {
       }
       routes["/internal/"] = createInternalApi({ keys: cfg.secrets.jobKeys ?? {}, jobs, log, ...(routines && { routines }) }).route;
     }
-    port = createPortServer({ routes, log, name: "agent api" });
+    const metrics = createMetrics({ runs, capacity: cfg.agent.concurrency.total, ...(jobSlots && { jobSlots }), draining: () => shuttingDown });
+    port = createPortServer({ routes, log, name: "agent api", metrics });
     await port.listen(cfg.o2Gateway.port);
     log.info({ port: cfg.o2Gateway.port, o2: cfg.o2Gateway.enabled, jobsApi: cfg.jobsApi.enabled, orgs: cfg.o2Gateway.orgs, routines: Object.keys(cfg.routines) }, "agent api listening");
   }

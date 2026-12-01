@@ -12,8 +12,10 @@
 FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS base
 
 # bubblewrap: per-call sandbox. python3-seccomp: the sandbox's syscall
-# filter. util-linux (prlimit) is already in the base.
+# filter. util-linux (prlimit) is already in the base. The upgrade: Debian's
+# security fixes reach the base image days after the archive.
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends \
        bubblewrap ca-certificates python3 python3-seccomp \
     && rm -rf /var/lib/apt/lists/*
