@@ -14,6 +14,14 @@ export class Slots {
     this.free = size;
   }
 
+  get held(): number {
+    return this.size - this.free;
+  }
+
+  get waiting(): number {
+    return this.waiters.length;
+  }
+
   /** Resolves once a slot is held; rejects with the {@link SlotWaitEnd} when `timeoutMs` passes or `signal` aborts first. */
   acquire(timeoutMs: number, signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) return Promise.reject("aborted" satisfies SlotWaitEnd);

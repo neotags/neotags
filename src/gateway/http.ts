@@ -3,7 +3,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Logger } from "pino";
 
 // The in-cluster HTTP port (o2Gateway.port): one server, routed by path prefix to the O2 gateway (/o2_agent/) and the
-// internal API (/internal/v1/). Each route checks its own key and answers its own errors.
+// internal API (/internal/v1/). Each route checks its own key and answers its own errors. /healthz and /metrics need
+// no key: the port is in-cluster only, behind a NetworkPolicy.
 
 export class HttpError extends Error {
   constructor(
@@ -67,17 +68,27 @@ export const header = (req: IncomingMessage, name: string): string | undefined =
 export type Route = (req: IncomingMessage, res: ServerResponse) => Promise<void>;
 
 /**
- * The port's server: `GET /healthz`, and each request whose path starts with a route's prefix to that route.
- * Anything else is 404.
+ * The port's server: `GET /healthz`, `GET /metrics` (with `metrics`), and each request whose path starts with a
+ * route's prefix to that route. Anything else is 404; while draining, the routes are 503.
  */
-export function createPortServer(o: { routes: Record<string, Route>; log: Pick<Logger, "error">; name: string }) {
+export function createPortServer(o: { routes: Record<string, Route>; log: Pick<Logger, "error">; name: string; metrics?: () => string }) {
   const { log } = o;
   const routes = Object.entries(o.routes);
+  let draining = false;
   const server: Server = createServer((req, res) => {
     const path = (req.url ?? "/").split("?")[0]!;
+    // A kept-alive connection would pin its client to this Pod; closed, the next request finds a live one.
+    if (draining) res.setHeader("connection", "close");
     if (req.method === "GET" && path === "/healthz") return void res.writeHead(200, { "content-type": "text/plain" }).end("ok");
+    if (req.method === "GET" && path === "/metrics" && o.metrics) {
+      return void res.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" }).end(o.metrics());
+    }
     const route = routes.find(([prefix]) => path.startsWith(prefix))?.[1];
     if (!route) return sendJson(res, { detail: { code: "not_found", message: "not found" } }, 404);
+    if (draining) {
+      res.writeHead(503, { "content-type": "application/json", "retry-after": "5" });
+      return void res.end(JSON.stringify({ detail: { code: "shutting_down", message: "shutting down; ask again" } }));
+    }
     route(req, res).catch((err: unknown) => {
       // Routes answer their own errors; this is the last resort for a bug in one.
       if (res.destroyed || req.destroyed) return;
@@ -104,9 +115,21 @@ export function createPortServer(o: { routes: Record<string, Route>; log: Pick<L
       server.close();
       server.closeIdleConnections();
     },
+    /**
+     * Shutting down but still listening, so /metrics shows the drain: new route requests get 503; open requests go
+     * on until their runs finish.
+     */
+    drain: () => {
+      draining = true;
+      server.closeIdleConnections();
+    },
     /** Close whatever is still open, after up to `graceMs` for responses that just ended to flush their last event. */
     close: async (graceMs = 2000) => {
       const closed = new Promise<void>((r) => server.once("close", () => r()));
+      if (server.listening) {
+        server.close();
+        server.closeIdleConnections();
+      }
       await Promise.race([closed, new Promise((r) => setTimeout(r, graceMs).unref())]);
       server.closeAllConnections();
     },
