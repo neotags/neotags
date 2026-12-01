@@ -12,8 +12,9 @@ ENV NODE_ENV=production
 COPY package*.json ./
 # npm/corepack are only needed to install deps; removing them drops their bundled dependencies
 # (undici, brace-expansion, ...) whose CVEs otherwise fail the image scan and are patched on
-# npm's schedule, not ours.
-RUN npm ci --omit=dev \
+# npm's schedule, not ours. The upgrade: Debian's security fixes reach the base image days after the archive.
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/* \
+ && npm ci --omit=dev \
  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /root/.npm
 COPY --from=build /app/dist ./dist
