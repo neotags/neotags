@@ -9,7 +9,7 @@
 # (python3-seccomp) work; they're built for the system interpreter only.
 # Pinned by digest so CI's checked build and its pushed build start from the
 # same base (build-executor-image.yml); Dependabot bumps it.
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS base
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS base
 
 # bubblewrap: per-call sandbox. python3-seccomp: the sandbox's syscall
 # filter. util-linux (prlimit) is already in the base. The upgrade: Debian's
