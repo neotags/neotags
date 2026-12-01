@@ -52,7 +52,7 @@ export interface RunManagerOptions {
 
 /** A session lock shared by every Pod (RedisSessionLock, src/state/redis.ts). */
 export interface SessionLock {
-  /** False when another run holds it. A lock that cannot be checked counts as taken: this Pod's own still holds. */
+  /** False when another run holds it. True when it cannot be checked: the run goes ahead under this Pod's own lock. */
   acquire(sessionId: string, runId: string): Promise<boolean>;
   /** Drops the lock only if `runId` holds it. */
   release(sessionId: string, runId: string): Promise<void>;
@@ -137,10 +137,11 @@ export class RunManager {
     return !this.selfLimited.has(run.input.source);
   }
 
-  /** Running runs that hold one of `concurrency`. */
+  /** Runs that hold one of `concurrency`: running, or asking the shared session lock. */
   private pooledRunning(): number {
     let n = 0;
     for (const r of this.running.values()) if (this.pooled(r)) n++;
+    for (const r of this.queue) if (r.locking && this.pooled(r)) n++;
     return n;
   }
 
@@ -150,7 +151,7 @@ export class RunManager {
 
   /** Runs of the shared pool (`concurrency`): self-limited sources are not counted. */
   stats(): { running: number; queued: number } {
-    return { running: this.pooledRunning(), queued: this.queue.filter((r) => this.pooled(r)).length };
+    return { running: this.pooledRunning(), queued: this.queue.filter((r) => this.pooled(r) && !r.locking).length };
   }
 
   submit(input: RunInput, observer: RunObserver = {}): SubmitResult {
@@ -252,7 +253,7 @@ export class RunManager {
   }
 
   private schedule(): void {
-    let pooled = this.pooledRunning() + this.queue.filter((r) => r.locking && this.pooled(r)).length;
+    let pooled = this.pooledRunning();
     // Sessions with a run waiting for another Pod: later runs of theirs stay behind it.
     const waiting = new Set<string>();
     for (const run of [...this.queue]) {
@@ -298,22 +299,26 @@ export class RunManager {
     const { sessionId } = run.input;
     run.locking = true;
     this.busySessions.add(sessionId);
-    void lock.acquire(sessionId, run.id).then((got) => {
-      run.locking = false;
-      if (run.state === "queued" && got) {
-        this.dequeue(run);
-        this.start(run);
-      } else {
-        this.busySessions.delete(sessionId);
-        // Cancelled or drained while asking.
-        if (got) void lock.release(sessionId, run.id);
-        else if (run.state === "queued") {
-          run.waitingLock = true;
-          this.retryLater();
+    void lock
+      .acquire(sessionId, run.id)
+      .then((got) => {
+        run.locking = false;
+        if (run.state === "queued" && got) {
+          this.dequeue(run);
+          this.start(run);
+        } else {
+          this.busySessions.delete(sessionId);
+          // Cancelled or drained while asking.
+          if (got) void lock.release(sessionId, run.id);
+          else if (run.state === "queued") {
+            run.waitingLock = true;
+            this.retryLater();
+          }
         }
-      }
-      this.schedule();
-    });
+        this.schedule();
+      })
+      // Off submit()'s stack: a throw here would otherwise be an unhandled rejection and end the process.
+      .catch((err: unknown) => this.finish(run, this.fromError(run, err)));
   }
 
   private retryLater(): void {

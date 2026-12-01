@@ -3,7 +3,7 @@ import { Redis } from "ioredis";
 import { afterAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config/index.js";
 import { sharedStateErrors } from "../src/gateway/metrics.js";
-import { RunManager, type RunHandle, type SessionLock } from "../src/runs/manager.js";
+import { RunManager, type RunHandle, type RunManagerOptions, type SessionLock } from "../src/runs/manager.js";
 import type { AgentRunner, RunContext, RunInput, RunOutcome } from "../src/runs/types.js";
 import { createRedis, RedisDedupe, RedisSessionLock, SESSION_LOCK_RENEW_MS, SESSION_LOCK_TTL_MS } from "../src/state/redis.js";
 
@@ -45,18 +45,18 @@ function controlled() {
 }
 const done: RunOutcome = { state: "done", answer: "ok", steps: 1, toolCalls: 0, usage: { inputTokens: 1, outputTokens: 1 } };
 
-const manager = (runner: AgentRunner, sessionLock: SessionLock) =>
-  new RunManager({
-    runner,
-    concurrency: 4,
-    perUserPerHour: 100,
-    maxSteps: 30,
-    maxInputTokens: 100_000,
-    wallClockSec: { o2: 600, slack: 360, job: 600 },
-    finalReserveSec: 90,
-    sessionLock,
-    lockRetryMs: 50,
-  });
+const managerOptions = (runner: AgentRunner, sessionLock: SessionLock): RunManagerOptions => ({
+  runner,
+  concurrency: 4,
+  perUserPerHour: 100,
+  maxSteps: 30,
+  maxInputTokens: 100_000,
+  wallClockSec: { o2: 600, slack: 360, job: 600 },
+  finalReserveSec: 90,
+  sessionLock,
+  lockRetryMs: 50,
+});
+const manager = (runner: AgentRunner, sessionLock: SessionLock) => new RunManager(managerOptions(runner, sessionLock));
 
 function submit(m: RunManager, sessionId: string): RunHandle {
   const r = m.submit({ source: "o2", sessionId, question: "why?" });
@@ -188,6 +188,25 @@ describe.runIf(url)("shared state on Redis", () => {
     await admin.call("CLIENT", "UNPAUSE");
     expect(sharedStateErrors.dedupe - before.dedupe).toBe(1);
     expect(sharedStateErrors.session_lock - before.session_lock).toBe(1);
+
+    // The timed-out SET lands once the pause ends; the run that went ahead still releases it.
+    await until(async () => (await admin.get(`${b}:session:s1`)) === "r1");
+    await lock.release("s1", "r1");
+    expect(await admin.get(`${b}:session:s1`)).toBeNull();
+  });
+
+  it("stops renewing a lock that is no longer its run's, and says so once", async () => {
+    const b = bot();
+    const raw = new Redis(url!);
+    clients.push(raw);
+    const warnings: unknown[] = [];
+    const lock = new RedisSessionLock(await client(b), { info: () => {}, warn: (...a: unknown[]) => void warnings.push(a) }, 60_000, 50);
+    expect(await lock.acquire("s1", "r1")).toBe(true);
+    await raw.set(`${b}:session:s1`, "r2"); // expired and taken by another Pod's run
+    await new Promise((r) => setTimeout(r, 300));
+    expect(warnings).toHaveLength(1);
+    await lock.release("s1", "r1");
+    expect(await raw.get(`${b}:session:s1`)).toBe("r2");
   });
 });
 
@@ -199,13 +218,14 @@ describe("shared state without a reachable Redis", () => {
     return c;
   };
 
-  it("treats every event as new, and counts it", async () => {
+  it("dedupes on this Pod only, and counts it", async () => {
     const before = sharedStateErrors.dedupe;
     const d = new RedisDedupe(down(), "pod-1", quiet);
     expect(await d.isDuplicate("Ev1")).toBe(false);
-    expect(await d.isDuplicate("Ev1")).toBe(false);
+    expect(await d.isDuplicate("Ev1")).toBe(true);
     await d.forget("Ev1");
-    expect(sharedStateErrors.dedupe - before).toBe(3);
+    expect(await d.isDuplicate("Ev1")).toBe(false);
+    expect(sharedStateErrors.dedupe - before).toBe(4);
   });
 
   it("keeps one run per session on this Pod, and counts it", async () => {
@@ -220,8 +240,8 @@ describe("shared state without a reachable Redis", () => {
     await until(() => r2.state === "running");
     pending[1]!.finish(done);
     expect((await r2.result).state).toBe("done");
-    // Two acquires; releases of a lock never taken are not sent.
-    expect(sharedStateErrors.session_lock - before).toBe(2);
+    // Two acquires and their releases.
+    expect(sharedStateErrors.session_lock - before).toBe(4);
   });
 });
 
@@ -243,5 +263,36 @@ describe("RunManager with a shared session lock", () => {
     await until(() => released.length === 1);
     expect(released).toEqual([run.id]);
     expect(pending).toHaveLength(0);
+  });
+
+  it("fails a run whose start throws after the lock, instead of an unhandled rejection", async () => {
+    const lock: SessionLock = { acquire: async () => true, release: async () => {}, releaseAll: async () => {} };
+    const { runner } = controlled();
+    const m = new RunManager({
+      ...managerOptions(runner, lock),
+      // Read in start(), once the lock is granted.
+      get botName(): string {
+        throw new Error("boom");
+      },
+    });
+    expect((await submit(m, "s1").result).state).toBe("failed");
+  });
+
+  it("counts a run asking for the lock as holding its slot", async () => {
+    let grant!: (got: boolean) => void;
+    const lock: SessionLock = {
+      acquire: () => new Promise<boolean>((r) => (grant = r)),
+      release: async () => {},
+      releaseAll: async () => {},
+    };
+    const { runner, pending } = controlled();
+    const m = new RunManager({ ...managerOptions(runner, lock), concurrency: 1 });
+    submit(m, "s1");
+    expect(m.stats()).toEqual({ running: 1, queued: 0 });
+    expect(m.wouldQueue("s2")).toBe(true);
+    grant(true);
+    await until(() => pending.length === 1);
+    expect(m.stats()).toEqual({ running: 1, queued: 0 });
+    pending[0]!.finish(done);
   });
 });
