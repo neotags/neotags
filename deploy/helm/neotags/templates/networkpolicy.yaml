@@ -35,6 +35,11 @@ spec:
       ports:
         - { port: {{ include "neotags.o2Port" . }}, protocol: TCP }
     {{- end }}
+    {{- if and (include "neotags.port3001Enabled" .) .Values.networkPolicy.metrics }}
+    - from: {{- toYaml .Values.networkPolicy.metrics | nindent 8 }}
+      ports:
+        - { port: {{ include "neotags.o2Port" . }}, protocol: TCP }
+    {{- end }}
     {{- with .Values.networkPolicy.egress }}
   egress:
     - to: {{- toYaml $.Values.networkPolicy.dns | nindent 8 }}

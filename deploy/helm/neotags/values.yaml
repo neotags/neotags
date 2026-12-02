@@ -1,5 +1,10 @@
-# 1 until Slack event dedupe is shared across pods (it is in-memory per pod today).
+# More than 1 needs config.redis (Slack event dedupe and session locks shared across Pods); the chart checks.
 replicaCount: 1
+# Voluntary disruptions (node drains) keep minAvailable Pods. It must be below replicaCount, or no Pod could ever be
+# evicted and drains would hang; the chart checks.
+podDisruptionBudget:
+  enabled: false
+  minAvailable: 1
 
 image:
   repository: ghcr.io/neotags/neotags   # image pushed by build-image.yml (lowercase)
@@ -126,7 +131,8 @@ executor:
     limits: { cpu: "2", memory: 2Gi }
 
 # Rolling update: start the new Pod before stopping the old one, so O2 turns keep a Pod to land on. For a few seconds
-# both Pods receive Slack events; event dedupe is per Pod, so an event Slack retries in that window can run twice.
+# both Pods receive Slack events; without config.redis event dedupe is per Pod, so an event Slack retries in that
+# window can run twice.
 strategy:
   maxSurge: 1
   maxUnavailable: 0
@@ -156,6 +162,9 @@ networkPolicy:
   # More peers of the internal API (config.jobsApi), next to the routines' Pods of this namespace that the chart
   # always lets in (app.kubernetes.io/component: <bot name>-job).
   jobsApi: []
+  # Peers that scrape GET /metrics on the agent port, e.g. the metrics agent's namespace and Pods. Empty: none. A
+  # NetworkPolicy cannot tell paths apart, so they also reach the O2 gateway and internal API, which check their keys.
+  metrics: []
   # Egress of the Pod, one list for all its containers (a NetworkPolicy cannot tell containers apart): the executor's
   # sandboxes reach only their declared hosts through its proxy, and that proxy's own reach is what this allows.
   # Empty: egress is not restricted by this chart. Set it to the LLM gateway, MCP servers, Onyx, the OTLP collector

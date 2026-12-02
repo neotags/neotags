@@ -105,3 +105,34 @@ describe.skipIf(!helm)("chart: routines", () => {
     expect(renderError("routines.daily-.trigger.schedule=x")).toMatch(/routines.daily-: a routine name/);
   });
 });
+
+describe.skipIf(!helm)("chart: replicas", () => {
+  const two = ["replicaCount=2", "config.redis.urlFromEnv=REDIS_URL"];
+  const metricsPeer = "networkPolicy.metrics[0].namespaceSelector.matchLabels.team=metrics";
+  const portRules = (docs: Record<string, any>[]) =>
+    docs.find((d) => d.kind === "NetworkPolicy")!.spec.ingress.filter((r: any) => r.ports[0].port === 3001);
+
+  it("renders no PodDisruptionBudget by default, and one selecting the bot's Pods when enabled", () => {
+    expect(render().some((d) => d.kind === "PodDisruptionBudget")).toBe(false);
+    const pdb = render(...two, "podDisruptionBudget.enabled=true").find((d) => d.kind === "PodDisruptionBudget")!;
+    expect(pdb.apiVersion).toBe("policy/v1");
+    expect(pdb.spec).toEqual({ minAvailable: 1, selector: { matchLabels: { "app.kubernetes.io/name": "neotags", "app.kubernetes.io/instance": "t" } } });
+  });
+
+  it("refuses more than one replica without Redis", () => {
+    expect(renderError("replicaCount=2")).toMatch(/replicaCount > 1 needs config.redis/);
+    expect(render(...two).find((d) => d.kind === "Deployment")!.spec.replicas).toBe(2);
+  });
+
+  it("refuses a PodDisruptionBudget that would block every eviction", () => {
+    expect(renderError("podDisruptionBudget.enabled=true")).toMatch(/minAvailable \(1\) must be below replicaCount \(1\)/);
+    expect(renderError(...two, "podDisruptionBudget.enabled=true", "podDisruptionBudget.minAvailable=2")).toMatch(/must be below replicaCount/);
+  });
+
+  it("lets /metrics scrapers reach the agent port only when listed", () => {
+    expect(portRules(render())).toHaveLength(2); // O2 gateway, internal API
+    const rules = portRules(render(metricsPeer));
+    expect(rules).toHaveLength(3);
+    expect(rules[2].from).toEqual([{ namespaceSelector: { matchLabels: { team: "metrics" } } }]);
+  });
+});

@@ -1,0 +1,17 @@
+{{- with .Values.podDisruptionBudget }}
+{{- if .enabled }}
+{{- /* A percentage is not checked: it rounds against the live Pod count. */}}
+{{- if and (not (kindIs "string" .minAvailable)) (ge (int .minAvailable) (int $.Values.replicaCount)) -}}
+{{- fail (printf "podDisruptionBudget.minAvailable (%d) must be below replicaCount (%d): otherwise no Pod can be evicted and node drains hang" (int .minAvailable) (int $.Values.replicaCount)) -}}
+{{- end }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "neotags.fullname" $ }}
+  labels: {{- include "neotags.labels" $ | nindent 4 }}
+spec:
+  minAvailable: {{ .minAvailable }}
+  selector:
+    matchLabels: {{- include "neotags.selectorLabels" $ | nindent 6 }}
+{{- end }}
+{{- end }}
