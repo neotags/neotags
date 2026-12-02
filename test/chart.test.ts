@@ -127,6 +127,15 @@ describe.skipIf(!helm)("chart: replicas", () => {
   it("refuses a PodDisruptionBudget that would block every eviction", () => {
     expect(renderError("podDisruptionBudget.enabled=true")).toMatch(/minAvailable \(1\) must be below replicaCount \(1\)/);
     expect(renderError(...two, "podDisruptionBudget.enabled=true", "podDisruptionBudget.minAvailable=2")).toMatch(/must be below replicaCount/);
+    // A quoted "1" from a values file: --set would pass the quotes through.
+    const quoted = spawnSync("helm", ["template", "t", "deploy/helm/neotags", "-f", "deploy/helm/neotags/ci/full-values.yaml", "--set", "podDisruptionBudget.enabled=true", "--set-string", "podDisruptionBudget.minAvailable=1"], { encoding: "utf8" });
+    expect(quoted.stderr).toMatch(/minAvailable \(1\) must be below/);
+    expect(renderError(...two, "podDisruptionBudget.enabled=true", "podDisruptionBudget.minAvailable=100%")).toMatch(/minAvailable \(100%\) must be below/);
+  });
+
+  it("takes a percentage below 100% as is", () => {
+    const pdb = render(...two, "podDisruptionBudget.enabled=true", "podDisruptionBudget.minAvailable=50%").find((d) => d.kind === "PodDisruptionBudget")!;
+    expect(pdb.spec.minAvailable).toBe("50%");
   });
 
   it("lets /metrics scrapers reach the agent port only when listed", () => {
