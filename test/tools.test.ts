@@ -50,6 +50,26 @@ describe("redact", () => {
     expect(redact(`2024-01-01,http://localhost:5080/api/x,${secret}`).text).toBe("2024-01-01,http://localhost:5080/api/x,[REDACTED]");
     expect(redact(`GET https://example.com/cb?sig=${secret}&a=1`).text).toBe("GET https://example.com/cb?[REDACTED]&a=1");
   });
+  it("keeps O2 alert keys (<name>/<KSUID>) and nothing else of that shape", () => {
+    // `triggers` rows and alert lists name alerts by key; redacted, the model can't tell which alert fired.
+    const id = "3LTw7l38sJSu8EVupPRyCBAer6m"; // a KSUID made on 2026-11-01
+    for (const key of [
+      `[site-a]_PostgresReplicationLag/${id}`,
+      `ConfigInstanceHeartbeatStale/${id}`,
+      `NodePoolCRUDLatencyBudgetFastBurn/${id}`, // long CamelCase: high entropy, still words
+      `api_backend_http_5xx/${id}`,
+      `Deploy-4f7b2c9d8e3a-ReplicationLag/${id}`, // a hex segment
+      `遥测断流·EipTelemetryStale/${id}`,
+    ]) {
+      const row = `{"key":"${key}","status":"firing"}`;
+      expect(redact(row), key).toEqual({ text: row, count: 0 });
+    }
+    // The same shape with a random name, or with a tail that isn't a KSUID from 2020 on, is still a secret.
+    expect(redact(`key Zx9Qm2Lp7Vb4Nc8Rd1Ts6/${id} end`).text).toBe("key [REDACTED] end");
+    expect(redact("key Zx9Qm2Lp7Vb4/Nc8Rd1Ts6Yw3Uh5Je0KfGaXYZab end").text).toBe("key [REDACTED] end");
+    expect(redact("key NodePoolCRUDLatencyBudgetFastBurn/1M1LY1SZLErXkcjpu218mRiOpnk end").text).toBe("key [REDACTED] end");
+    expect(redact("key Zx9Qm2Lp7Vb4/Nc8Rd1Ts6Yw3Uh5Je0KfGa end").text).toBe("key [REDACTED] end");
+  });
 });
 
 describe("HttpOnyxClient", () => {
