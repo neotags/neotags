@@ -42,6 +42,10 @@ function looksRandom(tok: string): boolean {
   return classes >= 2 && entropy(tok) >= 4.2;
 }
 
+// An O2 alert's key in `triggers` and alert lists, `<alert name>/<alert id>`: the id is a 27-character KSUID and
+// the name is the rule's, so the pair reads as one long mixed token. Only the name can carry a secret; judge it alone.
+const ALERT_KEY = /^([A-Za-z0-9_.-]+)\/([0-9A-Za-z]{27})$/;
+
 export function redact(input: string): RedactResult {
   let count = 0;
   let text = input;
@@ -54,7 +58,8 @@ export function redact(input: string): RedactResult {
     });
   }
   const random = (tok: string) => {
-    if (tok === MARK || !looksRandom(tok)) return tok;
+    const key = ALERT_KEY.exec(tok);
+    if (tok === MARK || !looksRandom(key ? key[1]! : tok)) return tok;
     count++;
     return MARK;
   };

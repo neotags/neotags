@@ -50,6 +50,16 @@ describe("redact", () => {
     expect(redact(`2024-01-01,http://localhost:5080/api/x,${secret}`).text).toBe("2024-01-01,http://localhost:5080/api/x,[REDACTED]");
     expect(redact(`GET https://example.com/cb?sig=${secret}&a=1`).text).toBe("GET https://example.com/cb?[REDACTED]&a=1");
   });
+  it("keeps O2 alert keys (<name>/<id>), judging only the name", () => {
+    // `triggers` rows and alert lists name alerts by key; redacted, the model can't tell which alert fired.
+    const row = '{"key":"[site-a]_PostgresReplicationLag/7Qx2Lr9TfK4mWb8ZsN1cVdH5pYe","status":"firing"}';
+    expect(redact(row)).toEqual({ text: row, count: 0 });
+    const ranked = "ConfigInstanceHeartbeatStale/7Qx2Lr9TfK4mWb8ZsN1cVdH5pYe 7";
+    expect(redact(ranked)).toEqual({ text: ranked, count: 0 });
+    // A random name is still a secret, and so is a key-like token whose tail isn't a 27-character id.
+    expect(redact("key Zx9Qm2Lp7Vb4Nc8Rd1Ts6Yw3Uh5Je0KfGaQ/7Qx2Lr9TfK4mWb8ZsN1cVdH5pYe end").text).toBe("key [REDACTED] end");
+    expect(redact("key Zx9Qm2Lp7Vb4/Nc8Rd1Ts6Yw3Uh5Je0KfGa end").text).toBe("key [REDACTED] end");
+  });
 });
 
 describe("HttpOnyxClient", () => {
