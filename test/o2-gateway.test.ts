@@ -950,6 +950,27 @@ describe("O2 gateway: pasted images", () => {
     expect((inputs[0]!.notes ?? []).join("\n")).toContain("cannot see");
   });
 
+  it("keeps the text part of the body under maxBodyKb even with images enabled", async () => {
+    const { runner, inputs } = stubRunner(done);
+    const { url } = await serve(runner, { images: { limits, sees: () => true }, gw: { maxBodyKb: 1 } });
+    const big = await post(url, { body: firstTurn("x".repeat(2000), { images: [] }) });
+    expect(big.status).toBe(400);
+    await big.text();
+    expect(inputs).toHaveLength(0);
+    // The same size of base64 image is not text.
+    const ok = await post(url, { body: firstTurn("hi", { images: [{ data: PNG, filename: "a.png" }] }) });
+    expect(ok.status).toBe(200);
+    await ok.text();
+    expect(inputs[0]?.images).toHaveLength(1);
+  });
+
+  it("tells the model that images of earlier turns are not available", async () => {
+    const { runner, inputs } = stubRunner(done);
+    const { url } = await serve(runner, { images: { limits, sees: () => true } });
+    await (await post(url, { body: turn([{ data: PNG, filename: "a.png" }]) })).text();
+    expect((inputs[0]!.notes ?? []).join("\n")).toContain("Images of earlier turns are not available");
+  });
+
   it("answers a turn without images as before", async () => {
     const { runner, inputs } = stubRunner(done);
     const { url } = await serve(runner, { images: { limits, sees: () => true } });

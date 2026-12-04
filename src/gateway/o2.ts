@@ -158,9 +158,14 @@ export function createO2Gateway(o: O2GatewayOptions) {
     if (!session || !SESSION.test(session)) throw new HttpError(400, "bad_request", "x-o2-assistant-session-id must be a UUID");
     // The body limit is for text; images come on top of it, as base64.
     const imageBytes = o.images ? Math.ceil((o.images.limits.maxTotalBytes * 4) / 3) + 4096 * o.images.limits.maxCount : 0;
-    const parsed = QueryRequest.safeParse(await readBody(req, cfg.maxBodyKb * 1024 + imageBytes));
+    const raw = await readBody(req, cfg.maxBodyKb * 1024 + imageBytes);
+    const parsed = QueryRequest.safeParse(raw);
     if (!parsed.success) throw new HttpError(400, "bad_request", "the body is not a QueryRequest");
     const body = parsed.data;
+    // The extra allowance is for images only: what is not an image stays under the text limit.
+    if (imageBytes > 0 && Buffer.byteLength(JSON.stringify({ ...body, images: null })) > cfg.maxBodyKb * 1024) {
+      throw new HttpError(400, "bad_request", `the request body is over ${cfg.maxBodyKb} KB, not counting images`);
+    }
     const question = body.query.trim();
     if (!question) throw new HttpError(400, "bad_request", "query is empty");
 

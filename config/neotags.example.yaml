@@ -26,6 +26,7 @@ attachments:             # Slack files (PDF, DOCX, XLSX, PPTX, text, HTML) read 
 llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM, ...)
   baseUrl: https://api.openai.com/v1   # or env LLM_BASE_URL
   model: gpt-4o-mini                   # or env LLM_MODEL (required once an LLM skill runs)
+  # vision: false                      # the models take image input (default of models.<key>.vision)
   # routerModel: <fast model>          # or env LLM_ROUTER_MODEL; smaller/faster model for intent routing
   #                                    # (same gateway and key). Defaults to `model`.
   # Models per use with a reasoning effort each (replaces model / routerModel when set). Chains: agent
@@ -36,6 +37,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
   #   fast:
   #     id: <gateway model id>
   #     reasoning: true
+  #     vision: true                   # takes images (default llm.vision); needed by agent.images, see below
   #     compat: { thinkingFormat: deepseek, supportsReasoningEffort: true }   # how the effort is sent (pi-ai)
   #     thinkingLevelMap: { max: max }   # gateway value per level (null = unsupported); agents need "max" mapped
   #     effortBody: { none: { chat_template_kwargs: { enable_thinking: false } } }   # extra fields per effort
