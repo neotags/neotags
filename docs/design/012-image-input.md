@@ -44,10 +44,10 @@ Done in code (`src/runs/images.ts`), before the run; a violation drops that imag
 | Count per question | 4 (`agent.images.maxCount`) |
 | Bytes per image | 5 MiB; total 12 MiB (`maxBytes`, `maxTotalBytes`) |
 | Type | Sniff magic bytes; PNG, JPEG, WebP, GIF only. The declared `mimetype` is not trusted, SVG and everything else is refused (script and external references). |
-| Body | The O2 body limit (`o2Gateway.maxBodyKb`) is for text; images add their base64 size to it. A payload over the limit is refused from its length, before decoding. |
+| Body | The O2 body limit (`o2Gateway.maxBodyKb`) is for text; with images enabled, room for `maxCount` images of `maxBytes` (base64) is added on top, so an image over a limit is dropped and reported instead of failing the turn; a payload over even that is a 400, and an image over `maxBytes` is refused from its length, before decoding. With images disabled the limit is as before: a paste over `maxBodyKb` is a 400 and never reaches the "cannot see" note. |
 | Dimensions | Not decoded in v1; the provider's own limit applies and its error is reported (§7). |
 
-Images count against the run's token budget with the existing flat estimate (`4000` each); revisit if the real usage from the gateway differs a lot (Q2).
+Images count against the run's context budget with the existing flat estimate (4000 characters, about 1000 tokens, each; `messageChars`). They are in the first user message, so every request of the run's tool loop sends them again; revisit if the real usage from the gateway differs a lot (Q2).
 
 ## 5. In the run
 
@@ -105,6 +105,6 @@ Per AGENTS.md, nothing here is pre-built before an entry that needs it.
 | # | Question |
 |---|---|
 | Q1 | Read images of the whole thread when the mention is inside one (a user often posts the screenshot first and mentions the bot after)? Proposal: the most recent N (2) images from the thread, newest first, within the same caps. Costs tokens on every threaded mention. |
-| Q2 | Count real image tokens from the provider's usage instead of the flat 4000. |
+| Q2 | Count real image tokens from the provider's usage instead of the flat 4000 characters. |
 | Q3 | Should kb-collect describe images in the summary through a vision call (§6)? Needs the redaction story for text read out of images (secrets in screenshots). |
 | Q4 | Redacting secrets visible in an image is not possible in code; is that acceptable for the Slack channels the bot is allowed in (guardrails allowlist), given the image goes to the LLM gateway only? |

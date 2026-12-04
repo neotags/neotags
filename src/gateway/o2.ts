@@ -156,8 +156,9 @@ export function createO2Gateway(o: O2GatewayOptions) {
     if (agent !== "o2") throw new HttpError(404, "agent_not_found", `unknown agent ${JSON.stringify(agent.slice(0, 40))}`);
     const session = header(req, "x-o2-assistant-session-id")?.toLowerCase();
     if (!session || !SESSION.test(session)) throw new HttpError(400, "bad_request", "x-o2-assistant-session-id must be a UUID");
-    // The body limit is for text; images come on top of it, as base64.
-    const imageBytes = o.images ? Math.ceil((o.images.limits.maxTotalBytes * 4) / 3) + 4096 * o.images.limits.maxCount : 0;
+    // The body limit is for text; images come on top of it, as base64. Room for maxCount images of maxBytes each, so
+    // an image over a limit reaches checkImages, which drops it and lets the model say so, instead of a 400 for the turn.
+    const imageBytes = o.images ? o.images.limits.maxCount * (Math.ceil(o.images.limits.maxBytes / 3) * 4 + 4096) : 0;
     const raw = await readBody(req, cfg.maxBodyKb * 1024 + imageBytes);
     const parsed = QueryRequest.safeParse(raw);
     if (!parsed.success) throw new HttpError(400, "bad_request", "the body is not a QueryRequest");

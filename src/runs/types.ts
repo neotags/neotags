@@ -71,7 +71,10 @@ export interface RunInput {
    */
   user?: string;
   question: string;
-  /** Images of this turn, for the first model request only (follow-up turns are rebuilt from text). Set by the entry's code. */
+  /**
+   * Images of this turn, in the run's first user message: every model request of the run sends them again, but a later
+   * turn of the conversation does not (it is rebuilt from text). Set by the entry's code.
+   */
   images?: RunImage[];
   /** Earlier turns of the conversation, oldest first. Untrusted. */
   history?: HistoryTurn[];

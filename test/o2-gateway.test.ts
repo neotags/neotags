@@ -964,6 +964,18 @@ describe("O2 gateway: pasted images", () => {
     expect(inputs[0]?.images).toHaveLength(1);
   });
 
+  it("drops the images over the limits and tells the model, instead of refusing the turn", async () => {
+    const { runner, inputs } = stubRunner(done);
+    const big = { maxCount: 3, maxBytes: 1024 * 1024, maxTotalBytes: 2 * 1024 * 1024 };
+    const { url } = await serve(runner, { images: { limits: big, sees: () => true }, gw: { maxBodyKb: 1 } });
+    const mb = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(1024 * 1024 - 8)]).toString("base64");
+    const res = await post(url, { body: turn([1, 2, 3].map((n) => ({ data: mb, filename: `s${n}.png` }))) });
+    expect(res.status).toBe(200);
+    await res.text();
+    expect(inputs[0]!.images?.map((i) => i.name)).toEqual(["s1.png", "s2.png"]);
+    expect((inputs[0]!.notes ?? []).join("\n")).toContain('(the images together are too large): "s3.png"');
+  });
+
   it("tells the model that images of earlier turns are not available", async () => {
     const { runner, inputs } = stubRunner(done);
     const { url } = await serve(runner, { images: { limits, sees: () => true } });
