@@ -49,6 +49,17 @@ export interface RunMcpAccess {
   asUser?: { server: string; bearer: Credential };
 }
 
+/** An image attached to a question, validated by the entry (images.ts). Untrusted content. */
+export interface RunImage {
+  /** Base64, no data-URL prefix. */
+  data: string;
+  /** From the bytes, never from the request. */
+  mimeType: "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+  /** Display name, sanitized. */
+  name: string;
+  bytes: number;
+}
+
 /** One question to the agent, already mapped from its entry (O2 QueryRequest, Slack thread, job request). */
 export interface RunInput {
   source: RunSource;
@@ -60,6 +71,8 @@ export interface RunInput {
    */
   user?: string;
   question: string;
+  /** Images of this turn, for the first model request only (follow-up turns are rebuilt from text). Set by the entry's code. */
+  images?: RunImage[];
   /** Earlier turns of the conversation, oldest first. Untrusted. */
   history?: HistoryTurn[];
   /** Page context (O2: stream, SQL, time range, org) or alert labels. Untrusted. */

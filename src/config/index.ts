@@ -44,6 +44,8 @@ const modelSchema = z.object({
   api: z.literal("openai-completions").default("openai-completions"),
   // Defaults to llm.reasoning. A chain entry with an effort other than "none" needs a reasoning model.
   reasoning: z.boolean().optional(),
+  // Takes image input (OpenAI-style image_url parts). Defaults to llm.vision. Not detected: the operator's claim.
+  vision: z.boolean().optional(),
   // Merged over llm.compat.
   compat: compatSchema.optional(),
   // Gateway value per pi-ai thinking level, e.g. { max: max } to allow "max"; null marks a level unsupported.
@@ -143,6 +145,8 @@ const fileSchema = z.object({
       contextWindow: z.number().int().positive().default(128_000),
       maxTokens: z.number().int().positive().default(8192),
       reasoning: z.boolean().default(false),
+      // Whether the models (or, with `chains`, the ones without their own `vision`) take image input.
+      vision: z.boolean().default(false),
       // A one-shot call's deadline, retries included; agent runs abort a stream that stalls this long.
       timeoutMs: z.number().int().positive().default(60_000),
       maxRetries: z.number().int().min(0).default(2),
@@ -194,6 +198,16 @@ const fileSchema = z.object({
     .object({
       // Skill packs whose SKILL.md is in the system prompt of every run from that entry (o2, slack, job).
       entries: z.partialRecord(z.enum(RUN_SOURCES), z.array(z.string().min(1))).default({}),
+      // Images attached to a question (O2 panel paste; docs/design/012). Off by default: needs a vision model in the
+      // agent chain (checked at startup). An image over a limit is left out and the model is told, not the run failed.
+      images: z
+        .object({
+          enabled: z.boolean().default(false),
+          maxCount: z.number().int().positive().default(4),
+          maxBytes: z.number().int().positive().default(5 * 1024 * 1024),
+          maxTotalBytes: z.number().int().positive().default(12 * 1024 * 1024),
+        })
+        .prefault({}),
       // Tool-calling turns per run; then the model answers with what it has.
       maxSteps: z.number().int().positive().default(30),
       // Wall clock per run, by entry. The last `finalReserveSec` are kept for the final answer.
@@ -385,6 +399,12 @@ const fileSchema = z.object({
         ctx.addIssue({ code: "custom", path: ["agent", "entries", entry, i], message: `skill pack "${p}" is not in skillPacks.packs` });
       }
     });
+  }
+  if (cfg.agent.images.enabled) {
+    const names = cfg.llm.chains ? cfg.llm.chains.agent.map((e) => e.model) : [];
+    const sees = cfg.llm.chains ? names.some((n) => cfg.llm.models[n]?.vision ?? cfg.llm.vision) : cfg.llm.vision;
+    if (!sees) ctx.addIssue({ code: "custom", path: ["agent", "images", "enabled"], message: "needs a model with vision: true (or llm.vision) in the agent chain" });
+    if (cfg.agent.images.maxBytes > cfg.agent.images.maxTotalBytes) ctx.addIssue({ code: "custom", path: ["agent", "images", "maxBytes"], message: "must not exceed maxTotalBytes" });
   }
   for (const issue of routineIssues(cfg)) ctx.addIssue({ code: "custom", ...issue });
 });

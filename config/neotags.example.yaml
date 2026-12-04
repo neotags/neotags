@@ -71,6 +71,11 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   maxSteps: 30                  # tool-calling turns, then the model answers with what it has
 #   wallClockSec: { slack: 360, o2: 600, job: 900 }
 #   finalReserveSec: 90           # the last seconds of the wall clock are kept for the final answer
+#   images:                       # pasted images in the O2 panel (docs/design/012); needs a model with `vision: true`
+#     enabled: false              # in llm.models.<key> (or llm.vision) in the agent chain; checked at startup
+#     maxCount: 4
+#     maxBytes: 5242880           # per image; PNG, JPEG, WebP, GIF only, typed from the bytes
+#     maxTotalBytes: 12582912
 #   maxInputTokens: 100000        # prompt budget per request; the oldest tool outputs are stubbed out first
 #   concurrency: { total: 4, perUserPerHour: 20, exemptUsers: [] }   # exemptUsers: emails not counted per hour (eval runner)
 #   drainSec: 640                 # on shutdown; keep below terminationGracePeriodSeconds

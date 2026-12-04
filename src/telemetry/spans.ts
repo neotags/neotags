@@ -204,6 +204,8 @@ export interface ChatRequest {
   maxTokens?: number;
   temperature?: number;
   json?: boolean;
+  /** Images in the request (never their data). */
+  images?: number;
   system?: string;
   /** A function is only called when content is recorded, inside the tracing guard (an agent transcript is walked). */
   messages: Message[] | (() => Message[]);
@@ -240,6 +242,7 @@ function chatSpan(req: ChatRequest): Span {
     ...(req.maxTokens !== undefined && { "gen_ai.request.max_tokens": req.maxTokens }),
     ...(req.temperature !== undefined && { "gen_ai.request.temperature": req.temperature }),
     ...(req.json && { "gen_ai.output.type": "json" }),
+    ...(req.images && { "neotags.input.images": req.images }),
     ...scopeAttrs(),
   };
   if (req.captureContent) attributes["gen_ai.input.messages"] = (req.input ?? recordedInput(req))();

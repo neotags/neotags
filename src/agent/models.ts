@@ -30,15 +30,22 @@ export class ModelPolicy {
   constructor(private chains: Record<ChainName, ChainStep[]>) {}
 
   /**
-   * Undefined when every model of the chain is unavailable; the caller degrades. The lease is the call's slot
+   * Undefined when every model of the chain is unavailable; the caller degrades. With `vision`, only models that
+   * take images are considered. The lease is the call's slot
    * on the model's breaker: report the call's outcome on it once, with `success()`, `failure()` or `release()`.
    */
-  pick(chain: ChainName): { step: ChainStep; lease: Lease } | undefined {
+  pick(chain: ChainName, o: { vision?: boolean } = {}): { step: ChainStep; lease: Lease } | undefined {
     for (const step of this.chains[chain]) {
+      if (o.vision && !step.model.input.includes("image")) continue;
       const lease = step.breaker.acquire();
       if (lease) return { step, lease };
     }
     return undefined;
+  }
+
+  /** Does any model of the chain take images? Configuration only: a model whose breaker is open still counts. */
+  sees(chain: ChainName): boolean {
+    return this.chains[chain].some((s) => s.model.input.includes("image"));
   }
 
   /** The chain as configured, without touching breakers. */
@@ -65,6 +72,7 @@ export interface GatewayOptions {
 interface ModelSpec {
   id: string;
   reasoning: boolean;
+  vision: boolean;
   compat: Record<string, unknown>;
   thinkingLevelMap?: GatewayModel["thinkingLevelMap"];
   effortBody?: ChainStep["effortBody"];
@@ -82,6 +90,7 @@ function resolve(llm: Config["llm"]): { specs: Map<string, ModelSpec>; chains: R
       specs.set(key, {
         id: m.id,
         reasoning: m.reasoning ?? llm.reasoning,
+        vision: m.vision ?? llm.vision,
         compat: { ...compat, ...defined(m.compat ?? {}) },
         ...(m.thinkingLevelMap && { thinkingLevelMap: m.thinkingLevelMap }),
         ...(m.effortBody && { effortBody: m.effortBody }),
@@ -92,9 +101,9 @@ function resolve(llm: Config["llm"]): { specs: Map<string, ModelSpec>; chains: R
   if (!llm.model) {
     throw new Error("llm.model is not set (config file `llm.model` or env LLM_MODEL), and neither is llm.chains");
   }
-  const specs = new Map<string, ModelSpec>([["default", { id: llm.model, reasoning: llm.reasoning, compat }]]);
+  const specs = new Map<string, ModelSpec>([["default", { id: llm.model, reasoning: llm.reasoning, vision: llm.vision, compat }]]);
   const gate = llm.routerModel && llm.routerModel !== llm.model ? "router" : "default";
-  if (llm.routerModel && gate === "router") specs.set("router", { id: llm.routerModel, reasoning: llm.reasoning, compat });
+  if (llm.routerModel && gate === "router") specs.set("router", { id: llm.routerModel, reasoning: llm.reasoning, vision: llm.vision, compat });
   const only = (model: string): ChainEntry[] => [{ model }];
   return { specs, chains: { agent: only("default"), job: only("default"), gate: only(gate), summary: only("default") } };
 }
@@ -113,7 +122,7 @@ export function createGateway(cfg: Config, opts: GatewayOptions = {}): Gateway {
       provider: GATEWAY_PROVIDER,
       baseUrl: llm.baseUrl,
       reasoning: spec.reasoning,
-      input: ["text"],
+      input: spec.vision ? ["text", "image"] : ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: llm.contextWindow,
       maxTokens: llm.maxTokens,

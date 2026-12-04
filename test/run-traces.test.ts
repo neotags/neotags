@@ -237,6 +237,27 @@ describe("agent run traces", () => {
     expect(tools[0]!.attributes["gen_ai.tool.call.result"]).toBe("rows: 3; header Bearer [REDACTED]");
   });
 
+  it("counts a run's images on its chat spans and never records their data", async () => {
+    const seeing = loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => `llm:
+  baseUrl: http://gw.test/v1
+  model: m
+  vision: true
+`);
+    const data = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("SCREENSHOT-BYTES-MARKER")]).toString("base64");
+    const withImage: RunInput = { ...input, images: [{ data, mimeType: "image/png", name: "shot.png", bytes: 31 }] };
+    const { spans, chats } = await run([callTool("o2__SearchSQL", { sql: "select 1" }, "c1"), say("saw it"), say("final")], {
+      captureContent: true,
+      input: withImage,
+      runner: { gateway: createGateway(seeing) },
+    });
+    expect(chats.length).toBeGreaterThan(1);
+    for (const c of chats) expect(c.attributes["neotags.input.images"]).toBe(1);
+    const all = spans.flatMap((s) => Object.values(s.attributes).map(String)).join("\n");
+    expect(all).not.toContain(data);
+    expect(all).not.toContain("SCREENSHOT");
+    expect(String(chats[0]!.attributes["gen_ai.input.messages"])).toContain("[image]");
+  });
+
   it("records a degraded run as failed with the reason as error.type", async () => {
     const { result, root, chats } = await run([fail("401 invalid api key")]);
     expect(result).toMatchObject({ state: "failed", degraded: true });
