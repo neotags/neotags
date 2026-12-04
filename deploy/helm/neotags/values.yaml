@@ -58,6 +58,8 @@ config:
   # labelled app.kubernetes.io/component: <bot name>-job in (networkPolicy).
   # jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } }, concurrency: 1 }
   # agent: { entries: { o2: [o2-query-assistant] }, drainSec: 640, ... }   # agent runs; see config example
+  #   images: { enabled: true }   # O2 panel images (docs/design/012); needs a model with `vision: true` in llm.models
+  #                               # (or llm.vision: true) in the agent chain, else the config is refused at startup
   #   concurrency.exemptUsers: [eval@example.com]   # emails not counted against perUserPerHour (an eval account)
   # mcp: { servers: [...] }       # MCP tools of agent runs; header values come from Secret env vars (headersFromEnv)
   # skillPacks.dir and sandbox.* are set by the chart from skillPacks and executor below.
