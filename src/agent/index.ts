@@ -54,13 +54,14 @@ export function agentChatRequest(
   model: { id: string },
   context: Parameters<StreamFn>[1],
   options: Parameters<StreamFn>[2],
-  o: { captureContent: boolean; effort?: string; phase?: string; attempt?: number },
+  o: { captureContent: boolean; effort?: string; phase?: string; attempt?: number; images?: number },
 ): ChatRequest {
   return {
     model: model.id,
     chain: "agent",
     ...(o.effort && { effort: o.effort }),
     purpose: "agent",
+    ...(o.images && { images: o.images }),
     ...(o.phase && { phase: o.phase }),
     ...(o.attempt !== undefined && { attempt: o.attempt }),
     ...(options?.maxTokens !== undefined && { maxTokens: options.maxTokens }),

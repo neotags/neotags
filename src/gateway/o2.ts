@@ -4,6 +4,7 @@ import type { Logger } from "pino";
 import { z } from "zod";
 import { O2_ORG_ID, type Config } from "../config/index.js";
 import { answerLang } from "../lang.js";
+import { checkImages, imageNotes, type ImageLimits } from "../runs/images.js";
 import { Credential, type HistoryTurn, type RunInput, type RunManager } from "../runs/index.js";
 import { createPortServer, decoded, header, HttpError, keyMatches, readBody, sendJson, TRACEPARENT, type Route } from "./http.js";
 import { cap } from "./o2-events.js";
@@ -19,6 +20,11 @@ export interface O2GatewayOptions {
   runs: Pick<RunManager, "submit" | "cancelSession" | "active" | "stats" | "wouldQueue">;
   log: Pick<Logger, "info" | "warn" | "error">;
   pingMs?: number;
+  /**
+   * Images of a turn (agent.images, docs/design/012). Absent: images are not read, and the model is told when a turn
+   * has some. `sees` is asked per turn: whether a model of the agent chain takes images.
+   */
+  images?: { limits: ImageLimits; sees: () => boolean };
 }
 
 const QueryRequest = z.object({
@@ -27,6 +33,8 @@ const QueryRequest = z.object({
     .array(z.object({ role: z.string(), content: z.unknown() }).loose())
     .nullish(),
   context: z.record(z.string(), z.unknown()).nullish(),
+  // The panel's pasted images, base64 (mime_type is not trusted: the type comes from the bytes).
+  images: z.array(z.object({ data: z.unknown(), filename: z.unknown() }).loose()).nullish(),
 }).loose();
 
 const SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -148,9 +156,17 @@ export function createO2Gateway(o: O2GatewayOptions) {
     if (agent !== "o2") throw new HttpError(404, "agent_not_found", `unknown agent ${JSON.stringify(agent.slice(0, 40))}`);
     const session = header(req, "x-o2-assistant-session-id")?.toLowerCase();
     if (!session || !SESSION.test(session)) throw new HttpError(400, "bad_request", "x-o2-assistant-session-id must be a UUID");
-    const parsed = QueryRequest.safeParse(await readBody(req, cfg.maxBodyKb * 1024));
+    // The body limit is for text; images come on top of it, as base64. Room for maxCount images of maxBytes each, so
+    // an image over a limit reaches checkImages, which drops it and lets the model say so, instead of a 400 for the turn.
+    const imageBytes = o.images ? o.images.limits.maxCount * (Math.ceil(o.images.limits.maxBytes / 3) * 4 + 4096) : 0;
+    const raw = await readBody(req, cfg.maxBodyKb * 1024 + imageBytes);
+    const parsed = QueryRequest.safeParse(raw);
     if (!parsed.success) throw new HttpError(400, "bad_request", "the body is not a QueryRequest");
     const body = parsed.data;
+    // The extra allowance is for images only: what is not an image stays under the text limit.
+    if (imageBytes > 0 && Buffer.byteLength(JSON.stringify({ ...body, images: null })) > cfg.maxBodyKb * 1024) {
+      throw new HttpError(400, "bad_request", `the request body is over ${cfg.maxBodyKb} KB, not counting images`);
+    }
     const question = body.query.trim();
     if (!question) throw new HttpError(400, "bad_request", "query is empty");
 
@@ -163,7 +179,14 @@ export function createO2Gateway(o: O2GatewayOptions) {
     const rawOrg = body.context?.org_id;
     const orgId = typeof rawOrg === "string" && O2_ORG_ID.test(rawOrg) ? rawOrg : undefined;
     const asUser = cfg.auth === "user";
-    const { notes, server } = orgNotes(orgId, cfg.orgs, asUser);
+    const { notes: orgNote, server } = orgNotes(orgId, cfg.orgs, asUser);
+    const rawImages = body.images ?? [];
+    const sees = !!o.images && o.images.sees();
+    const checked = o.images && sees ? checkImages(rawImages.map((i) => ({ data: i.data, name: i.filename })), o.images.limits) : { images: [], refused: [] };
+    const notes = [...orgNote, ...imageNotes(sees ? checked : { images: [], refused: rawImages.map(() => ({ name: "image", reason: "empty" as const })) }, sees)];
+    if (rawImages.length > 0) {
+      log.info({ session, sent: rawImages.length, used: checked.images.length, refused: checked.refused.map((r) => r.reason), sees }, "o2 images");
+    }
     let mcp: RunInput["mcp"];
     let credentialDeadline: RunInput["credentialDeadline"];
     if (asUser) {
@@ -209,6 +232,7 @@ export function createO2Gateway(o: O2GatewayOptions) {
       history,
       context,
       notes,
+      ...(checked.images.length > 0 && { images: checked.images }),
       tools: [turn.navigationTool(), turn.dashboardTool(), turn.alertsTool()],
       ...(mcp && { mcp }),
       ...(credentialDeadline && { credentialDeadline }),

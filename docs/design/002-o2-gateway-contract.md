@@ -36,7 +36,7 @@ Body (`QueryRequest`; every field is always present, absent values are `null`):
 | `query` | string | The last user message. |
 | `history` | `{role, content}[]` \| null | Earlier messages in order, `role` is `user` or `assistant`. Text only: tool calls and results are not replayed, and assistant `content` may contain panel notices ("Navigated to …", error text). |
 | `context` | object | The page context, see below. Untrusted user-controlled data. |
-| `images` | `{data, mime_type, filename}[]` \| null | Pasted images, base64. Ignored in v1. |
+| `images` | `{data, mime_type, filename}[]` \| null | Pasted images, base64. Read when `agent.images.enabled` (design 012): checked in code, the type taken from the bytes, given to a vision model for this turn only; otherwise ignored, and the model is told the user attached images it cannot see. `mime_type` is not trusted. |
 | `model` | string \| null | Ignored; neotags picks the model. |
 | `turn_id`, `known_seq`, `known_opencode_session_id`, `session_epoch` | null | O2 server-side persistence fields; null because persistence stays off. |
 | `mcps`, `clis`, `skills` | null | O2-pushed toolsets; not used. |

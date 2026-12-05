@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { EXECUTED_ARGS, RESULT_DATA } from "../src/agent/executed.js";
 import { createGateway } from "../src/agent/models.js";
 import { loadConfig } from "../src/config/index.js";
-import { boundedContext, boundedHistory, createO2Gateway, orgNotes, type O2Gateway } from "../src/gateway/o2.js";
+import { boundedContext, boundedHistory, createO2Gateway, orgNotes, type O2Gateway, type O2GatewayOptions } from "../src/gateway/o2.js";
 import { cap, resultSummary, title } from "../src/gateway/o2-events.js";
 import { answerLang } from "../src/lang.js";
 import { RunManager, type RunManagerOptions } from "../src/runs/manager.js";
@@ -173,7 +173,7 @@ const logs: { level: string; obj: unknown; msg: string }[] = [];
 const record = (level: string) => (obj: unknown, msg?: string) => void logs.push({ level, obj, msg: msg ?? "" });
 const log = { info: record("info"), warn: record("warn"), error: record("error") } as unknown as Pick<Logger, "info" | "warn" | "error">;
 
-async function serve(runner: AgentRunner, o: Partial<RunManagerOptions> & { pingMs?: number; gw?: Partial<typeof cfg.o2Gateway> } = {}) {
+async function serve(runner: AgentRunner, o: Partial<RunManagerOptions> & { pingMs?: number; gw?: Partial<typeof cfg.o2Gateway>; images?: O2GatewayOptions["images"] } = {}) {
   const runs = new RunManager({
     runner,
     concurrency: 4,
@@ -185,7 +185,7 @@ async function serve(runner: AgentRunner, o: Partial<RunManagerOptions> & { ping
     abortGraceMs: 200,
     ...o,
   });
-  const g = createO2Gateway({ cfg: { ...cfg.o2Gateway, ...o.gw }, key: KEY, runs, log, ...(o.pingMs && { pingMs: o.pingMs }) });
+  const g = createO2Gateway({ cfg: { ...cfg.o2Gateway, ...o.gw }, key: KEY, runs, log, ...(o.pingMs && { pingMs: o.pingMs }), ...(o.images && { images: o.images }) });
   gateways.push(g);
   await g.listen(0, "127.0.0.1");
   const url = `http://127.0.0.1:${(g.server.address() as AddressInfo).port}`;
@@ -911,5 +911,82 @@ describe("O2 gateway: as the user (o2Gateway.auth user)", () => {
   it("needs orgs for auth user", () => {
     expect(() => loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => "o2Gateway: { enabled: true, auth: user }")).toThrow(/needs o2Gateway.orgs/);
     expect(() => loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => "o2Gateway: { auth: other }")).toThrow();
+  });
+});
+
+describe("O2 gateway: pasted images", () => {
+  const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]).toString("base64");
+  const limits = { maxCount: 2, maxBytes: 1024, maxTotalBytes: 2048 };
+  const done = async () => ({ state: "done" as const, answer: "ok", steps: 0, toolCalls: 0, usage: { inputTokens: 0, outputTokens: 0 } });
+  const turn = (images: unknown) => firstTurn("what is this error?", { images });
+
+  it("hands checked images to the run, typed from their bytes, and tells the model about the refused", async () => {
+    const { runner, inputs } = stubRunner(done);
+    const { url } = await serve(runner, { images: { limits, sees: () => true } });
+    const svg = Buffer.from("<svg onload=alert(1)/>").toString("base64");
+    const res = await post(url, { body: turn([{ data: PNG, mime_type: "image/svg+xml", filename: "a.png" }, { data: svg, mime_type: "image/png", filename: "b<x>.png" }]) });
+    expect(res.status).toBe(200);
+    await res.text();
+    const input = inputs[0]!;
+    expect(input.images).toEqual([{ data: PNG, mimeType: "image/png", name: "a.png", bytes: 40 }]);
+    const notes = (input.notes ?? []).join("\n");
+    expect(notes).toContain('"a.png"');
+    expect(notes).toContain('(not a PNG, JPEG, WebP or GIF image): "bx.png"');
+  });
+
+  it("without agent.images the run gets none, and is told it cannot see", async () => {
+    const { runner, inputs } = stubRunner(done);
+    const { url } = await serve(runner);
+    await (await post(url, { body: turn([{ data: PNG, filename: "a.png" }]) })).text();
+    expect(inputs[0]).not.toHaveProperty("images");
+    expect((inputs[0]!.notes ?? []).join("\n")).toContain("1 image(s) that you cannot see");
+  });
+
+  it("with no vision model in the chain it says so and sends no image", async () => {
+    const { runner, inputs } = stubRunner(done);
+    const { url } = await serve(runner, { images: { limits, sees: () => false } });
+    await (await post(url, { body: turn([{ data: PNG, filename: "a.png" }]) })).text();
+    expect(inputs[0]).not.toHaveProperty("images");
+    expect((inputs[0]!.notes ?? []).join("\n")).toContain("cannot see");
+  });
+
+  it("keeps the text part of the body under maxBodyKb even with images enabled", async () => {
+    const { runner, inputs } = stubRunner(done);
+    const { url } = await serve(runner, { images: { limits, sees: () => true }, gw: { maxBodyKb: 1 } });
+    const big = await post(url, { body: firstTurn("x".repeat(2000), { images: [] }) });
+    expect(big.status).toBe(400);
+    await big.text();
+    expect(inputs).toHaveLength(0);
+    // The same size of base64 image is not text.
+    const ok = await post(url, { body: firstTurn("hi", { images: [{ data: PNG, filename: "a.png" }] }) });
+    expect(ok.status).toBe(200);
+    await ok.text();
+    expect(inputs[0]?.images).toHaveLength(1);
+  });
+
+  it("drops the images over the limits and tells the model, instead of refusing the turn", async () => {
+    const { runner, inputs } = stubRunner(done);
+    const big = { maxCount: 3, maxBytes: 1024 * 1024, maxTotalBytes: 2 * 1024 * 1024 };
+    const { url } = await serve(runner, { images: { limits: big, sees: () => true }, gw: { maxBodyKb: 1 } });
+    const mb = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(1024 * 1024 - 8)]).toString("base64");
+    const res = await post(url, { body: turn([1, 2, 3].map((n) => ({ data: mb, filename: `s${n}.png` }))) });
+    expect(res.status).toBe(200);
+    await res.text();
+    expect(inputs[0]!.images?.map((i) => i.name)).toEqual(["s1.png", "s2.png"]);
+    expect((inputs[0]!.notes ?? []).join("\n")).toContain('(the images together are too large): "s3.png"');
+  });
+
+  it("tells the model that images of earlier turns are not available", async () => {
+    const { runner, inputs } = stubRunner(done);
+    const { url } = await serve(runner, { images: { limits, sees: () => true } });
+    await (await post(url, { body: turn([{ data: PNG, filename: "a.png" }]) })).text();
+    expect((inputs[0]!.notes ?? []).join("\n")).toContain("Images of earlier turns are not available");
+  });
+
+  it("answers a turn without images as before", async () => {
+    const { runner, inputs } = stubRunner(done);
+    const { url } = await serve(runner, { images: { limits, sees: () => true } });
+    await (await post(url, { body: firstTurn("hello", { images: null }) })).text();
+    expect(inputs[0]).not.toHaveProperty("images");
   });
 });

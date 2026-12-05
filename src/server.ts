@@ -179,7 +179,13 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled) {
     runs = createRunManager(cfg, { gateway, index, log, mcp, executor, ...(sessionLock && { sessionLock }) });
     const routes: Record<string, Route> = {};
     let jobSlots: Slots | undefined;
-    if (cfg.o2Gateway.enabled) routes["/o2_agent/"] = createO2Gateway({ cfg: cfg.o2Gateway, key: cfg.secrets.o2AgentKey!, runs, log }).route;
+    if (cfg.o2Gateway.enabled) routes["/o2_agent/"] = createO2Gateway({
+      cfg: cfg.o2Gateway,
+      key: cfg.secrets.o2AgentKey!,
+      runs,
+      log,
+      ...(cfg.agent.images.enabled && { images: { limits: cfg.agent.images, sees: () => gateway.policy.sees("agent") } }),
+    }).route;
     if (cfg.jobsApi.enabled) {
       const g = gateway;
       const r = runs;

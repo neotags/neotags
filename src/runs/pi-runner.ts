@@ -97,7 +97,9 @@ export class PiAgentRunner implements AgentRunner {
     const { o } = this;
     const now = () => o.now?.() ?? Date.now();
     const chain = input.source === "job" ? "job" : "agent";
-    const picked = o.gateway.policy.pick(chain);
+    // Images go only to a model that takes them; the entry has checked that one exists and said so when not.
+    const images = input.images?.length && o.gateway.policy.sees(chain) ? input.images : undefined;
+    const picked = o.gateway.policy.pick(chain, { vision: !!images });
     if (!picked) {
       const last = o.gateway.policy.steps(chain).map((s) => s.breaker.lastError).find(Boolean);
       throw new RunError(new ModelUnavailableError(chain, last).message, "model_unavailable");
@@ -192,7 +194,7 @@ export class PiAgentRunner implements AgentRunner {
         onAttemptError: (error, attempt, retrying) => o.log?.warn({ runId: ctx.runId, model: step.model.id, attempt, retrying, error }, "agent llm request failed"),
         // One chat span per gateway request: retries and the tool-less final turn each get their own.
         onAttempt: (attempt, request, options) => {
-          const span = startChatSpan(agentChatRequest(step.model, request, options, { captureContent, ...(effortNow && { effort: effortNow }), phase, attempt }));
+          const span = startChatSpan(agentChatRequest(step.model, request, options, { captureContent, ...(effortNow && { effort: effortNow }), phase, attempt, ...(images && { images: images.length }) }));
           return (msg) => endChatSpan(span, { msg, captureContent });
         },
       }),
@@ -263,7 +265,10 @@ export class PiAgentRunner implements AgentRunner {
     let failure: string | undefined;
     try {
       if (ctx.signal.aborted) return this.stopped(ctx, stats, undefined);
-      await agent.prompt(userPrompt(input, new Date(now())));
+      await agent.prompt(
+        userPrompt(input, new Date(now())),
+        images?.map((i) => ({ type: "image" as const, data: i.data, mimeType: i.mimeType })),
+      );
       // An accepted submit_output is the result even when the run was aborted just after it.
       const early = accepted();
       if (early) {
