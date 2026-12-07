@@ -34,6 +34,8 @@ export interface TriageRegistry {
   /** True for the one caller that is to post the reply in this thread. */
   claimReply(firing: string, thread: AlertThread): Promise<boolean>;
   setReply(firing: string, thread: AlertThread, replyTs: string): Promise<void>;
+  /** Gives up a claimed reply that couldn't be posted, so a later fan-out claims and posts it again. */
+  releaseReply(firing: string, thread: AlertThread): Promise<void>;
   publish(firing: string, s: Snapshot): Promise<void>;
   snapshot(firing: string): Promise<Snapshot | undefined>;
   /** Records that this message carries `o2_alert` metadata: it is triaged by that, never parsed as text. */
@@ -109,6 +111,11 @@ export class MemoryTriageRegistry implements TriageRegistry {
   async setReply(firing: string, thread: AlertThread, replyTs: string): Promise<void> {
     const t = this.entry(firing).threads.get(threadId(thread));
     if (t) t.reply = replyTs;
+  }
+
+  async releaseReply(firing: string, thread: AlertThread): Promise<void> {
+    const t = this.entry(firing).threads.get(threadId(thread));
+    if (t?.reply === POSTING) delete t.reply;
   }
 
   async publish(firing: string, s: Snapshot): Promise<void> {
@@ -226,6 +233,17 @@ export class RedisTriageRegistry implements TriageRegistry {
         await this.client.multi().hset(k.replies, threadId(thread), replyTs).pexpire(k.replies, this.ttlMs).exec();
       },
       () => this.local.setReply(firing, thread, replyTs),
+    );
+  }
+
+  // Only the caller that claimed the reply holds POSTING, so it can drop the field without checking it first.
+  releaseReply(firing: string, thread: AlertThread): Promise<void> {
+    return this.op(
+      "release reply",
+      async () => {
+        await this.client.hdel(this.keys(firing).replies, threadId(thread));
+      },
+      () => this.local.releaseReply(firing, thread),
     );
   }
 

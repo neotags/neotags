@@ -302,6 +302,25 @@ describe("TriageService", () => {
     expect(last).toContain("triage.rate.up");
   });
 
+  it("posts a thread's reply at the next phase when Slack refused it, instead of leaving the thread without one", async () => {
+    const runs = fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]);
+    const { slack, calls } = fakeSlack();
+    let failures = 1;
+    const flaky: TriageSlack = {
+      ...slack,
+      async reply(channel, threadTs, m, metadata) {
+        if (failures-- > 0) throw new Error("not_in_channel");
+        return slack.reply(channel, threadTs, m, metadata);
+      },
+    };
+    const t = new TriageService({ cfg, runs, slack: flaky, registry: new MemoryTriageRegistry(), log, now: () => at });
+    await t.onAlert(alert);
+    await settle(t);
+    expect(calls.map((c) => c.op)).toEqual(["reply", "update"]);
+    expect(blockText(calls[0]!.m!)).toContain("First look");
+    expect(blockText(calls[1]!.m!)).toContain("*Real*");
+  });
+
   it("says so when neither run gives an answer", async () => {
     const runs = fakeRuns(["refuse", "refuse"]);
     const { slack, calls } = fakeSlack();

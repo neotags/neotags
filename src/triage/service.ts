@@ -213,7 +213,8 @@ export class TriageService {
 
   /**
    * The triage's own fan-out: every thread of the firing shows `s`, posted where there is no reply yet, updated where
-   * there is. A reply another call is posting is left to it: that call brings its reply up to date itself.
+   * there is. A reply another call is posting is left to it: that call brings its reply up to date itself. A thread
+   * whose post failed is unclaimed again, so the next fan-out tries it again.
    */
   private async fanOut(firing: string, s: Snapshot): Promise<void> {
     for (const t of await this.o.registry.threads(firing)) {
@@ -223,6 +224,7 @@ export class TriageService {
     }
   }
 
+  /** Posts a claimed reply; when Slack refuses it (the client has retried rate limits already), gives the claim up. */
   private async post(firing: string, t: AlertThread, m: Rendered): Promise<string | undefined> {
     try {
       const replyTs = await this.o.slack.reply(t.channel, t.ts, m, { event_type: REPLY_EVENT_TYPE, event_payload: { v: 1, firing } });
@@ -230,6 +232,7 @@ export class TriageService {
       return replyTs;
     } catch (err) {
       this.o.log.warn({ err, channel: t.channel, ts: t.ts }, "triage: reply not posted");
+      await this.o.registry.releaseReply(firing, t);
       return undefined;
     }
   }

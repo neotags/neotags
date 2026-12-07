@@ -224,6 +224,10 @@ describe.runIf(url)("shared state on Redis", () => {
     await pod2.setReply("f1", c1, "1.5");
     const threads = await pod1.threads("f1");
     expect(threads.sort((x, y) => x.channel.localeCompare(y.channel))).toEqual([{ ...c1, reply: "1.5" }, c2]);
+    // A post that failed gives its claim up: another try can claim it.
+    expect(await pod1.claimReply("f1", c2)).toBe(true);
+    await pod1.releaseReply("f1", c2);
+    expect(await pod2.claimReply("f1", c2)).toBe(true);
     await pod1.publish("f1", { seq: 2, rendered: { text: "t", blocks: [] } });
     expect(await pod2.snapshot("f1")).toEqual({ seq: 2, rendered: { text: "t", blocks: [] } });
     expect(await pod2.snapshot("f2")).toBeUndefined();

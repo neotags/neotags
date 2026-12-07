@@ -14,7 +14,7 @@ const payloadSchema = z.object({
   alert_id: z.string().min(1).max(64),
   alert_name: z.string().min(1).max(512),
   group_key: z.string().max(2048),
-  group_labels: z.record(z.string().max(256), z.string().max(256)).default({}),
+  group_labels: z.record(z.string().max(256), z.string().max(256)).prefault({}),
   firing_started_at: z.number().int().positive(),
   status: z.enum(STATUSES),
   priority: z.number().int().nullable().default(null),
