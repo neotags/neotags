@@ -242,7 +242,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled) {
         ...(versions.triage && { version: versions.triage }),
         log,
       });
-      log.info({ channels: cfg.triage.channels, orgs: cfg.triage.orgs }, "triage enabled");
+      log.info({ channels: cfg.triage.channels, platforms: cfg.triage.platforms }, "triage enabled");
     }
     const metrics = createMetrics({ runs, capacity: cfg.agent.concurrency.total, ...(jobSlots && { jobSlots }), draining: () => shuttingDown });
     port = createPortServer({ routes, log, name: "agent api", metrics });

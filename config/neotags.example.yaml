@@ -121,9 +121,10 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   enabled: false                # needs the Slack app's message_metadata_* events and metadata.message:read
 #                                 # (deploy/slack-app-manifest.yaml), agent.entries.triage, o2Gateway or jobsApi
 #   channels: []                  # alert channels, e.g. [C0123456789]; other channels' alert posts are ignored
-#   o2BaseUrl: https://o2.example.com   # alerts posted by another O2 platform (another base URL) are ignored
-#   orgs: {}                      # O2 org -> the mcp.servers entry that queries it, e.g. { default: o2 }; a run gets
-#                                 # only that server
+#   platforms: []                 # the O2 platforms whose alerts are triaged, by the base URL alerts carry (O2's web
+#                                 # URL), each with its orgs: O2 org -> the mcp.servers entry that queries it, e.g.
+#                                 # [{ baseUrl: https://o2.example.com, orgs: { default: o2 } }]. Another platform's
+#                                 # or org's alerts are ignored; a run gets only its org's server
 #   firstLook: { maxSteps: 6, wallClockSec: 150 }   # the short run posted first; the full run then replaces it
 #                                 # run records and 👍/👎 ratings: artifacts.s3 under triage/ (else only logged)
 # routines:                       # by name (lowercase, digits, dashes; at most 52): the CronJob's name. Each one is

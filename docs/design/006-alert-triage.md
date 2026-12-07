@@ -292,8 +292,9 @@ What step 1 implements, and where it differs from §2 to §7:
 
 - **Entry** (`src/triage/event.ts`, `src/gateway/slack.ts`): the two metadata events, parsed with a strict schema
   (payload `v: 1`); a malformed payload or another event type is dropped. Only a firing's posts (`status: firing`,
-  not an edit, `refire_count: 0`) in `triage.channels`, from `triage.o2BaseUrl` and an org in `triage.orgs`, count.
-  Resolved and other edits are ignored for now.
+  not an edit, `refire_count: 0`) in `triage.channels` count, from an O2 platform in `triage.platforms` (matched on
+  the payload's `base_url`) and an org listed for it; that org's MCP server is the run's only one. One bot can
+  triage several platforms, e.g. a staging bot on production's alerts. Resolved and other edits are ignored for now.
 - **One triage per firing, every thread** (`src/triage/registry.ts`): an alert with several Slack destinations
   posts the same firing to several channels. Each post's thread joins the firing; the first event claims it, and
   that Pod runs the triage once and posts or updates the reply in every thread that has joined. A thread whose

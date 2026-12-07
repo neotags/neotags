@@ -7,7 +7,7 @@ export interface Evidence {
   /** The MCP server and the O2 tool (tools_call unwrapped). */
   server: string;
   tool: string;
-  /** The O2 org the server queries, when it is one of triage.orgs. */
+  /** The O2 org the server queries, when it is the run's org's server (triage.platforms). */
   org?: string;
   /** The arguments that ran (after the tool guard's defaults). */
   args: Record<string, unknown>;
@@ -30,7 +30,7 @@ export class Ledger {
   private byCall = new Map<string, Evidence>();
   private list: Evidence[] = [];
 
-  /** @param orgOf the O2 org an MCP server queries (triage.orgs reversed). */
+  /** @param orgOf the O2 org an MCP server queries (its entry in triage.platforms, reversed). */
   constructor(private orgOf: (server: string) => string | undefined) {}
 
   /** RunInput.annotateTool: numbers a successful MCP call and tells the model how to cite it. */

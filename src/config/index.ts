@@ -378,12 +378,17 @@ const fileSchema = z.object({
       enabled: z.boolean().default(false),
       // Channels whose alert posts are triaged; any other channel's are ignored.
       channels: z.array(z.string().min(1)).default([]),
-      // The O2 web address the alerts link to. An alert posted from another platform (another base URL) is ignored:
-      // its data isn't in this bot's O2.
-      o2BaseUrl: z.string().url().optional(),
-      // O2 org identifier -> the MCP server that queries it. An alert of an org not listed here is ignored; the run
-      // gets only that org's server.
-      orgs: z.record(z.string().regex(O2_ORG_ID, "an O2 org identifier"), z.string().min(1)).default({}),
+      // The O2 platforms whose alerts are triaged, by the base URL their alerts carry (the platform's web URL), each
+      // with its orgs: O2 org identifier -> the MCP server that queries it. An alert from another platform, or of an
+      // org its platform doesn't list, is ignored: its data isn't reachable. The run gets only that org's server.
+      platforms: z
+        .array(
+          z.object({
+            baseUrl: z.url().transform((u) => u.replace(/\/+$/, "")),
+            orgs: z.record(z.string().regex(O2_ORG_ID, "an O2 org identifier"), z.string().min(1)),
+          }),
+        )
+        .default([]),
       // The first look: a short run, posted as soon as it ends; the full run then replaces it in the same reply.
       firstLook: z
         .object({
@@ -432,13 +437,24 @@ const fileSchema = z.object({
   }
   for (const issue of routineIssues(cfg)) ctx.addIssue({ code: "custom", ...issue });
   const t = cfg.triage;
-  for (const [org, server] of Object.entries(t.orgs)) {
-    if (!servers.has(server)) ctx.addIssue({ code: "custom", path: ["triage", "orgs", org], message: `MCP server "${server}" is not in mcp.servers` });
-  }
+  // A run's evidence names its org by the server it queried: one server, one org of one platform.
+  const triageServer = new Map<string, string>();
+  const baseUrls = new Set<string>();
+  t.platforms.forEach((p, i) => {
+    if (baseUrls.has(p.baseUrl)) ctx.addIssue({ code: "custom", path: ["triage", "platforms", i, "baseUrl"], message: `platform ${p.baseUrl} is listed twice` });
+    baseUrls.add(p.baseUrl);
+    if (!Object.keys(p.orgs).length) ctx.addIssue({ code: "custom", path: ["triage", "platforms", i, "orgs"], message: "a platform needs at least one org" });
+    for (const [org, server] of Object.entries(p.orgs)) {
+      const path = ["triage", "platforms", i, "orgs", org];
+      if (!servers.has(server)) ctx.addIssue({ code: "custom", path, message: `MCP server "${server}" is not in mcp.servers` });
+      const other = triageServer.get(server);
+      if (other !== undefined) ctx.addIssue({ code: "custom", path, message: `MCP server "${server}" already queries ${other}` });
+      triageServer.set(server, `org ${org} of ${p.baseUrl}`);
+    }
+  });
   if (t.enabled) {
     if (!t.channels.length) ctx.addIssue({ code: "custom", path: ["triage", "channels"], message: "triage.enabled needs at least one channel" });
-    if (!t.o2BaseUrl) ctx.addIssue({ code: "custom", path: ["triage", "o2BaseUrl"], message: "triage.enabled needs o2BaseUrl" });
-    if (!Object.keys(t.orgs).length) ctx.addIssue({ code: "custom", path: ["triage", "orgs"], message: "triage.enabled needs at least one org" });
+    if (!t.platforms.length) ctx.addIssue({ code: "custom", path: ["triage", "platforms"], message: "triage.enabled needs at least one O2 platform" });
     if (!cfg.agent.entries.triage?.length) ctx.addIssue({ code: "custom", path: ["agent", "entries", "triage"], message: "triage.enabled needs the triage entry's skill packs" });
     if (!cfg.o2Gateway.enabled && !cfg.jobsApi.enabled) ctx.addIssue({ code: "custom", path: ["triage", "enabled"], message: "needs o2Gateway or jobsApi enabled: agent runs start only with one of them" });
   }

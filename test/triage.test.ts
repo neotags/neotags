@@ -143,18 +143,21 @@ describe("messageText", () => {
 
 // ------------------------------------------------------------------------------------------- TriageService --
 
+const LIVE = "https://o2-live.example.com";
 const cfgYaml = `
 mcp:
   servers:
     - { name: o2, url: http://o2.test/mcp, allowTools: [SearchSQL] }
+    - { name: o2live, url: http://o2-live.test/mcp, allowTools: [SearchSQL] }
 skillPacks: { packs: [issue-triage-moose] }
 o2Gateway: { enabled: true }
 agent: { entries: { triage: [issue-triage-moose] } }
 triage:
   enabled: true
   channels: [C1]
-  o2BaseUrl: ${BASE}
-  orgs: { default: o2 }
+  platforms:
+    - { baseUrl: ${BASE}/, orgs: { default: o2 } }
+    - { baseUrl: ${LIVE}, orgs: { default: o2live } }
 `;
 const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", NEOTAGS_CONFIG: "f" };
 const cfg = loadConfig(env, () => cfgYaml);
@@ -169,9 +172,10 @@ function fakeRuns(plans: ({ output?: TriageOutput; state?: RunResult["state"]; r
       const plan = plans.shift() ?? {};
       if (plan === "refuse") return { ok: false, code: "shutting_down", message: "draining" };
       const id = `run${inputs.length}`;
-      // One query per run, as the runner reports it.
-      input.annotateTool?.({ id: "q1", name: "o2__SearchSQL", args: sqlArgs('SELECT * FROM "triggers" LIMIT 10'), isError: false });
-      observer.toolEnd?.({ id: "q1", name: "o2__SearchSQL", isError: false, output: "10 rows" });
+      // One query per run through the run's server, as the runner reports it.
+      const tool = `${input.mcp?.only?.[0] ?? "o2"}__SearchSQL`;
+      input.annotateTool?.({ id: "q1", name: tool, args: sqlArgs('SELECT * FROM "triggers" LIMIT 10'), isError: false });
+      observer.toolEnd?.({ id: "q1", name: tool, isError: false, output: "10 rows" });
       const result: RunResult = {
         id,
         sessionId: input.sessionId,
@@ -306,7 +310,7 @@ describe("TriageService", () => {
     expect(blockText(calls.at(-1)!.m!)).toContain("couldn't finish");
   });
 
-  it("triages a firing once, and only a firing's first post in a triage channel of this platform and org", async () => {
+  it("triages a firing once, and only a firing's first post in a triage channel of a listed platform and org", async () => {
     const runs = fakeRuns([]);
     const { slack, calls } = fakeSlack();
     const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
@@ -325,6 +329,16 @@ describe("TriageService", () => {
     expect(calls.filter((c) => c.op === "reply")).toHaveLength(1);
   });
 
+  it("queries another platform's alert with that platform's server, and links its evidence there", async () => {
+    const runs = fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]);
+    const { slack, calls } = fakeSlack();
+    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    await t.onAlert({ ...alert, baseUrl: LIVE });
+    await settle(t);
+    expect(runs.inputs.map((i) => i.mcp)).toEqual([{ only: ["o2live"] }, { only: ["o2live"] }]);
+    expect(blockText(calls.at(-1)!.m!)).toContain(`<${LIVE}/web/logs?`);
+  });
+
   it("stores a rating next to the run record and thanks the clicker; anything else is not a rating", async () => {
     const store = new MemoryArtifactStore();
     const t = new TriageService({ cfg, runs: fakeRuns([]), slack: fakeSlack().slack, registry: new MemoryTriageRegistry(), store, log, now: () => at });
@@ -339,10 +353,14 @@ describe("TriageService", () => {
 });
 
 describe("triage config", () => {
-  it("needs channels, the O2 base URL, orgs whose servers exist, and the triage entry's packs", () => {
-    expect(() => loadConfig(env, () => "triage: { enabled: true }")).toThrow(/at least one channel[\s\S]*needs o2BaseUrl[\s\S]*at least one org[\s\S]*entry's skill packs/);
+  it("needs channels, platforms with orgs whose servers exist, one org per server, and the triage entry's packs", () => {
+    expect(() => loadConfig(env, () => "triage: { enabled: true }")).toThrow(/at least one channel[\s\S]*at least one O2 platform[\s\S]*entry's skill packs/);
     expect(() => loadConfig(env, () => `${cfgYaml}\n  firstLook: { maxSteps: 99 }`)).toThrow(/agent.maxSteps/);
     expect(() => loadConfig(env, () => cfgYaml.replace("{ default: o2 }", "{ default: nope }"))).toThrow(/MCP server .*nope.* is not in mcp.servers/);
+    expect(() => loadConfig(env, () => cfgYaml.replace("{ default: o2live }", "{ default: o2 }"))).toThrow(/MCP server .*o2.* already queries org default of https:\/\/o2.example.com/);
+    expect(() => loadConfig(env, () => cfgYaml.replace(LIVE, BASE))).toThrow(/platform https:\/\/o2.example.com is listed twice/);
+    expect(() => loadConfig(env, () => cfgYaml.replace("{ default: o2live }", "{}"))).toThrow(/a platform needs at least one org/);
+    expect(cfg.triage.platforms[0]!.baseUrl).toBe(BASE);
     expect(cfg.agent.wallClockSec.triage).toBe(600);
   });
 });

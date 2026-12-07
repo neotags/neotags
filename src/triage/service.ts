@@ -91,18 +91,22 @@ export class TriageService {
     return this.o.now?.() ?? new Date();
   }
 
-  /** Whether this event is a firing's post in a triage channel; logs why not when it is one of ours otherwise. */
-  private accepts(e: AlertEvent): boolean {
+  /**
+   * The MCP server that queries this event's org, when the event is a firing's post in a triage channel from a
+   * listed platform and org; else undefined, logged when the post is in a triage channel.
+   */
+  private serverFor(e: AlertEvent): string | undefined {
     const t = this.o.cfg.triage;
     const skip = (why: string) => {
-      this.o.log.info({ channel: e.channel, ts: e.ts, alert: e.alertName, status: e.status, why }, "triage: alert not triaged");
-      return false;
+      this.o.log.info({ channel: e.channel, ts: e.ts, alert: e.alertName, status: e.status, baseUrl: e.baseUrl, org: e.org, why }, "triage: alert not triaged");
+      return undefined;
     };
-    if (!t.channels.includes(e.channel)) return false;
-    if (e.status !== "firing" || e.edited || e.refireCount > 0) return false;
-    if (e.baseUrl !== t.o2BaseUrl?.replace(/\/+$/, "")) return skip("posted by another O2 platform");
-    if (!Object.hasOwn(t.orgs, e.org)) return skip("org not in triage.orgs");
-    return true;
+    if (!t.channels.includes(e.channel)) return undefined;
+    if (e.status !== "firing" || e.edited || e.refireCount > 0) return undefined;
+    const platform = t.platforms.find((p) => p.baseUrl === e.baseUrl);
+    if (!platform) return skip("O2 platform not in triage.platforms");
+    if (!Object.hasOwn(platform.orgs, e.org)) return skip("org not in its platform's orgs");
+    return platform.orgs[e.org];
   }
 
   private background(p: Promise<void>, ctx: object): void {
@@ -116,12 +120,13 @@ export class TriageService {
    * one (another channel's post of the same firing) gets the replies the others have.
    */
   async onAlert(e: AlertEvent): Promise<void> {
-    if (!this.o.cfg.triage.enabled || !this.accepts(e)) return;
+    const server = this.o.cfg.triage.enabled ? this.serverFor(e) : undefined;
+    if (!server) return;
     const firing = firingKey(e);
     const thread = { channel: e.channel, ts: e.ts };
     await this.o.registry.join(firing, thread);
     const ctx = { channel: e.channel, ts: e.ts, firing };
-    if (await this.o.registry.claim(firing)) this.background(this.triage(e, firing), ctx);
+    if (await this.o.registry.claim(firing)) this.background(this.triage(e, firing, server), ctx);
     else {
       this.o.log.info({ ...ctx, alert: e.alertName }, "triage: another thread of a firing under triage");
       this.background(this.catchUp(firing, thread), ctx);
@@ -175,8 +180,7 @@ export class TriageService {
     await this.fanOut(firing, s);
   }
 
-  private async triage(e: AlertEvent, firing: string): Promise<void> {
-    const server = this.o.cfg.triage.orgs[e.org]!;
+  private async triage(e: AlertEvent, firing: string, server: string): Promise<void> {
     const key = recordKey(e);
     await this.show(firing, 1, renderPending());
     this.o.log.info({ channel: e.channel, ts: e.ts, alert: e.alertName, firing, record: key }, "triage started");
