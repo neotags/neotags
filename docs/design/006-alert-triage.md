@@ -66,13 +66,24 @@ type (`neotags_triage`), so it can never trigger itself.
 running, a "resolved at …" line in the reply; repeats of the same firing (`refire_count > 0`) only bump a counter.
 Channels must be in `triage.channels`; others are ignored.
 
-Why not the alternatives:
+Why not the alternatives, today:
 
-- **An O2 webhook destination** has no `message_ts`: the bot would have to find the alert's message by searching
-  channel history, which is a race and a text match.
+- **An O2 webhook destination** alone has no `message_ts`. O2 doesn't post a Slack-app alert when it evaluates:
+  it queues a `slack_outbound` event that the leader posts later, and only then stores the message's channel and
+  ts, which no API returns. The webhook body is only the destination's rendered template: one POST per firing
+  group, again at each repeat after the silence, and on recovery only with `notify_on_recovery`. Before the fork
+  change its variables carried no alert id, group key or firing start (`{alert_start_time}` is the evaluated
+  window's start, `{episode_id}` exists only with `notify_on_recovery`).
 - **O2's own auto-investigate** (`auto_investigate` on the destination, the `sre-rca` agent type) renders O2's
   verdict in the thread and owns the gating. A first look that is later updated, deterministic grouping across
   alerts, the bot's memory and its ratings would then live half in O2 and half in the bot.
+
+**Later: when another system posts the alerts.** If O2 hands notifications to an incident system that posts them
+to Slack, only O2 stays under our control. The triage then starts from an O2 webhook to the bot (an internal,
+keyed endpoint; body `{alert_slack_metadata}`, the same object; O2 needs the bot's host in
+`ZO_SSRF_ALLOWED_HOSTS`, since its SSRF guard blocks private addresses), and the thread still comes from the
+`o2_alert` metadata, which the posting system copies onto its Slack post. When no such post arrives within a
+minute, the reply goes to a configured fallback channel. Neither is built yet.
 
 Prerequisite: the production bot holds the app's Socket Mode connection (one app, one connection), and alert
 channels invite the bot.
@@ -266,7 +277,9 @@ Each step ships behind `triage.enabled` and `triage.channels`, first on staging.
 
 ## 10. Open questions
 
-1. Decided: the O2 fork change, for both destination types; no text-match fallback.
+1. Decided: the O2 fork change, for both destination types; no text-match fallback. Now the Slack metadata event
+   both starts the triage and gives its thread; the webhook trigger and the fallback channel wait for the
+   notification system they are for (§2, "Later").
 2. Parent rules (§3): kept in this repo's configuration, or read from the skill packs' team files?
 3. Helper width and budget: 3 scouts at 8 steps each is a guess; the first weeks of run records will show the
    token cost per triage.
