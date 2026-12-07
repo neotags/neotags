@@ -94,6 +94,11 @@ export interface RunInput {
   notes?: string[];
   /** Tools of this run only, next to the shared ones (O2: opening a query in the user's page). Set by the entry's code. */
   tools?: AgentTool<any>[];
+  /**
+   * A line the model sees before a tool's result, set by the entry's code (triage: the evidence id to cite). Called
+   * once for each tool call that ran, with the arguments that ran; undefined leaves the result as it is.
+   */
+  annotateTool?: (call: { id: string; name: string; args: unknown; isError: boolean }) => string | undefined;
   /** MCP servers this run may use and with which credential; default: every server, as the service account. */
   mcp?: RunMcpAccess;
   /**

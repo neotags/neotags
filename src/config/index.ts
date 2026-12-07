@@ -10,7 +10,7 @@ export type Effort = (typeof EFFORTS)[number];
 export const CHAINS = ["agent", "job", "gate", "summary"] as const;
 export type ChainName = (typeof CHAINS)[number];
 /** Where an agent run comes from; budgets and default skill packs are set per source. */
-export const RUN_SOURCES = ["o2", "slack", "job"] as const;
+export const RUN_SOURCES = ["o2", "slack", "job", "triage"] as const;
 export type RunSource = (typeof RUN_SOURCES)[number];
 /** An O2 org identifier (the `{org}` of its API paths). */
 export const O2_ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -216,6 +216,7 @@ const fileSchema = z.object({
           slack: z.number().positive().default(360),
           o2: z.number().positive().default(600),
           job: z.number().positive().default(900),
+          triage: z.number().positive().default(600),
         })
         .prefault({}),
       finalReserveSec: z.number().nonnegative().default(90),
@@ -369,6 +370,29 @@ const fileSchema = z.object({
   // Slack event dedupe and the one-run-per-session lock across replicas (docs/design/004-shared-state.md). The URL
   // (rediss:// for TLS, with the password) comes from the env var named here. Unset: both stay in this Pod's memory.
   redis: z.object({ urlFromEnv: z.string().min(1) }).optional(),
+  // Alert triage in the alert's Slack thread (docs/design/006-alert-triage.md): O2 posts an alert with message
+  // metadata `o2_alert`; the bot answers in its thread, a first look and then the full triage in one reply.
+  // Runs are source `triage`: packs from agent.entries.triage, wall clock agent.wallClockSec.triage.
+  triage: z
+    .object({
+      enabled: z.boolean().default(false),
+      // Channels whose alert posts are triaged; any other channel's are ignored.
+      channels: z.array(z.string().min(1)).default([]),
+      // The O2 web address the alerts link to. An alert posted from another platform (another base URL) is ignored:
+      // its data isn't in this bot's O2.
+      o2BaseUrl: z.string().url().optional(),
+      // O2 org identifier -> the MCP server that queries it. An alert of an org not listed here is ignored; the run
+      // gets only that org's server.
+      orgs: z.record(z.string().regex(O2_ORG_ID, "an O2 org identifier"), z.string().min(1)).default({}),
+      // The first look: a short run, posted as soon as it ends; the full run then replaces it in the same reply.
+      firstLook: z
+        .object({
+          maxSteps: z.number().int().positive().default(6),
+          wallClockSec: z.number().positive().default(150),
+        })
+        .prefault({}),
+    })
+    .prefault({}),
   // LLM traces over OTLP (OpenObserve, Langfuse, an OTel collector). The exporter is configured with the standard
   // OTEL_EXPORTER_OTLP_* env vars; tracing is off unless an endpoint is set.
   telemetry: z
@@ -407,6 +431,19 @@ const fileSchema = z.object({
     if (cfg.agent.images.maxBytes > cfg.agent.images.maxTotalBytes) ctx.addIssue({ code: "custom", path: ["agent", "images", "maxBytes"], message: "must not exceed maxTotalBytes" });
   }
   for (const issue of routineIssues(cfg)) ctx.addIssue({ code: "custom", ...issue });
+  const t = cfg.triage;
+  for (const [org, server] of Object.entries(t.orgs)) {
+    if (!servers.has(server)) ctx.addIssue({ code: "custom", path: ["triage", "orgs", org], message: `MCP server "${server}" is not in mcp.servers` });
+  }
+  if (t.enabled) {
+    if (!t.channels.length) ctx.addIssue({ code: "custom", path: ["triage", "channels"], message: "triage.enabled needs at least one channel" });
+    if (!t.o2BaseUrl) ctx.addIssue({ code: "custom", path: ["triage", "o2BaseUrl"], message: "triage.enabled needs o2BaseUrl" });
+    if (!Object.keys(t.orgs).length) ctx.addIssue({ code: "custom", path: ["triage", "orgs"], message: "triage.enabled needs at least one org" });
+    if (!cfg.agent.entries.triage?.length) ctx.addIssue({ code: "custom", path: ["agent", "entries", "triage"], message: "triage.enabled needs the triage entry's skill packs" });
+    if (!cfg.o2Gateway.enabled && !cfg.jobsApi.enabled) ctx.addIssue({ code: "custom", path: ["triage", "enabled"], message: "needs o2Gateway or jobsApi enabled: agent runs start only with one of them" });
+  }
+  if (t.firstLook.maxSteps > cfg.agent.maxSteps) ctx.addIssue({ code: "custom", path: ["triage", "firstLook", "maxSteps"], message: "must not exceed agent.maxSteps" });
+  if (t.firstLook.wallClockSec > cfg.agent.wallClockSec.triage) ctx.addIssue({ code: "custom", path: ["triage", "firstLook", "wallClockSec"], message: "must not exceed agent.wallClockSec.triage" });
 });
 
 export interface Secrets {

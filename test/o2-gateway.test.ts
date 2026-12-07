@@ -180,7 +180,7 @@ async function serve(runner: AgentRunner, o: Partial<RunManagerOptions> & { ping
     perUserPerHour: 100,
     maxSteps: 30,
     maxInputTokens: 100_000,
-    wallClockSec: { o2: 600, slack: 360, job: 600 },
+    wallClockSec: { o2: 600, slack: 360, job: 600, triage: 600 },
     finalReserveSec: 90,
     abortGraceMs: 200,
     ...o,
@@ -652,7 +652,7 @@ describe("O2 gateway: ends of a run", () => {
       await new Promise((r) => ctx.signal.addEventListener("abort", r, { once: true }));
       throw new RunError("aborted", "model_error", { answer: "Partial" });
     });
-    const { url } = await serve(runner, { wallClockSec: { o2: 0.05, slack: 360, job: 600 }, finalReserveSec: 0 });
+    const { url } = await serve(runner, { wallClockSec: { o2: 0.05, slack: 360, job: 600, triage: 600 }, finalReserveSec: 0 });
     const ev = data(parse(await (await post(url)).text()));
     expectContract(ev);
     expect(ev.at(-1)).toMatchObject({ type: "error", error_type: "deadline", error: expect.stringContaining("time limit") });

@@ -1,0 +1,305 @@
+import { pino } from "pino";
+import { describe, expect, it } from "vitest";
+import { MemoryArtifactStore } from "../src/artifacts/index.js";
+import { loadConfig } from "../src/config/index.js";
+import { Dedupe } from "../src/gateway/dedupe.js";
+import type { RunHandle, SubmitResult } from "../src/runs/manager.js";
+import type { RunInput, RunObserver, RunResult } from "../src/runs/types.js";
+import { parseAlertEvent, type AlertEvent } from "../src/triage/event.js";
+import { Ledger, logsLink } from "../src/triage/ledger.js";
+import type { TriageOutput } from "../src/triage/output.js";
+import { renderTriage, type Rendered } from "../src/triage/render.js";
+import { TriageService, type TriageSlack } from "../src/triage/service.js";
+import { messageText } from "../src/triage/slack.js";
+
+const BASE = "https://o2.example.com";
+const payload = (over: Record<string, unknown> = {}) => ({
+  v: 1,
+  org: "default",
+  alert_id: "3N41mN98noPaX3Ie15ZkXSLujKB",
+  alert_name: "[obs]_CollectorRestarted",
+  group_key: "cluster=c1,pod=p1",
+  group_labels: { cluster: "c1", pod: "p1" },
+  firing_started_at: 1796549774980630,
+  status: "firing",
+  priority: 3,
+  refire_count: 0,
+  base_url: `${BASE}/`,
+  ...over,
+});
+const slackEvent = (p: unknown, type = "message_metadata_posted") => ({
+  type,
+  channel_id: "C1",
+  message_ts: "1796549775.173209",
+  metadata: { event_type: "o2_alert", event_payload: p },
+});
+
+const sqlArgs = (sql: string) => ({ request_body: { query: { sql, start_time: 1796544000000000, end_time: 1796556000000000 } } });
+
+describe("parseAlertEvent", () => {
+  it("reads an O2 alert post", () => {
+    expect(parseAlertEvent(slackEvent(payload()))).toMatchObject({
+      channel: "C1",
+      ts: "1796549775.173209",
+      org: "default",
+      alertName: "[obs]_CollectorRestarted",
+      groupLabels: { cluster: "c1", pod: "p1" },
+      firingStartedAt: 1796549774980630,
+      status: "firing",
+      baseUrl: BASE,
+      edited: false,
+    });
+    expect(parseAlertEvent(slackEvent(payload(), "message_metadata_updated"))?.edited).toBe(true);
+  });
+
+  it("ignores other metadata, other events and payloads that don't fit", () => {
+    expect(parseAlertEvent({ ...slackEvent(payload()), metadata: { event_type: "task_created", event_payload: payload() } })).toBeUndefined();
+    expect(parseAlertEvent({ ...slackEvent(payload()), type: "message" })).toBeUndefined();
+    expect(parseAlertEvent(slackEvent(payload({ v: 2 })))).toBeUndefined();
+    expect(parseAlertEvent(slackEvent(payload({ org: "../etc" })))).toBeUndefined();
+    expect(parseAlertEvent(slackEvent(payload({ status: "pending" })))).toBeUndefined();
+    expect(parseAlertEvent(null)).toBeUndefined();
+  });
+});
+
+describe("Ledger", () => {
+  it("numbers the MCP calls that ran, unwraps tools_call, and skips failures and the bot's own tools", () => {
+    const l = new Ledger((s) => (s === "o2" ? "default" : undefined));
+    expect(l.annotate({ id: "a", name: "read_skill_ref", args: {}, isError: false })).toBeUndefined();
+    expect(l.annotate({ id: "b", name: "o2__SearchSQL", args: sqlArgs('SELECT * FROM "triggers" LIMIT 5'), isError: false })).toBe("Evidence E1: cite this result as [E1].");
+    expect(l.annotate({ id: "c", name: "o2__SearchSQL", args: sqlArgs("SELECT 1"), isError: true })).toBeUndefined();
+    expect(l.annotate({ id: "d", name: "o2__tools_call", args: { tool: "GetAlert", args: { alert_id: "x" } }, isError: false })).toBe("Evidence E2: cite this result as [E2].");
+    expect(l.annotate({ id: "e", name: "o2__PrometheusRangeQuery", args: { query: "up", start: "2026-12-06T09:00:00Z", end: "2026-12-06T10:00:00Z" }, isError: false })).toBeDefined();
+    l.record({ id: "b", output: "5 rows" });
+    expect(l.get("E1")).toMatchObject({ server: "o2", org: "default", tool: "SearchSQL", output: "5 rows", sql: { stream_name: "triggers" } });
+    expect(l.get("E2")).toMatchObject({ tool: "GetAlert", args: { alert_id: "x" } });
+    expect(l.get("E3")?.promql).toEqual({ query: "up", start: "2026-12-06T09:00:00Z", end: "2026-12-06T10:00:00Z" });
+  });
+
+  it("links a query to the O2 logs page with the SQL, window and org that ran", () => {
+    const sql = 'SELECT k8s_event_reason, count(*) FROM "k8s_events" WHERE k8s_object_name = \'gpu-15\' GROUP BY 1 LIMIT 20';
+    const url = new URL(logsLink(BASE, "default", { stream_name: "k8s_events", stream_type: "logs", request_body: { query: { sql, start_time: 1, end_time: 2 } } }));
+    expect(url.origin + url.pathname).toBe(`${BASE}/web/logs`);
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({ org_identifier: "default", stream: "k8s_events", stream_type: "logs", sql_mode: "true", from: "1", to: "2" });
+    expect(Buffer.from(url.searchParams.get("query")!, "base64").toString("utf8")).toBe(sql);
+  });
+});
+
+const out = (over: Partial<TriageOutput> = {}): TriageOutput => ({
+  verdict: "duplicate",
+  confidence: "high",
+  urgency: "watch",
+  state: "normal since 2026-12-06 09:40 UTC",
+  reason: "Same OOM <event> as CollectorOOMKilled & co.",
+  cause: "restart ← node OOM ← joint-dpa pods without limits",
+  impact: "none found",
+  rule: "priority fits",
+  evidence: [
+    { id: "E1", finding: "24 SystemOOM events" },
+    { id: "E9", finding: "made up" },
+  ],
+  next_actions: [{ action: "Set memory limits", who: "workload owners" }],
+  ...over,
+});
+const alert = parseAlertEvent(slackEvent(payload()))!;
+const blockText = (r: Rendered) => JSON.stringify(r.blocks);
+
+describe("renderTriage", () => {
+  it("links cited evidence from the ledger, flags ids the run never had, and escapes model text", () => {
+    const l = new Ledger(() => "default");
+    l.annotate({ id: "b", name: "o2__SearchSQL", args: sqlArgs('SELECT * FROM "k8s_events" LIMIT 5'), isError: false });
+    const r = renderTriage({ out: out(), ledger: l, alert, phase: { kind: "first_look" } });
+    const t = blockText(r);
+    expect(t).toContain("*Duplicate* (confidence high) · Watch");
+    expect(t).toContain(`<${BASE}/web/logs?`);
+    expect(t).toContain("2026-12-06 08:00–11:20 UTC");
+    expect(t).toContain("which no query of this run has");
+    expect(t).toContain("Same OOM &lt;event&gt; as CollectorOOMKilled &amp; co.");
+    expect(t).not.toContain("triage.rate");
+    expect(r.text).toMatch(/^Duplicate \(high\) · Watch: /);
+  });
+
+  it("shows the rating buttons on the full triage, with the record key", () => {
+    const r = renderTriage({ out: out({ revision: "kept" }), ledger: new Ledger(() => undefined), alert, phase: { kind: "full", at: new Date("2026-12-06T09:41:00Z") }, ratingKey: "triage/2026-12-06/C1-1796549775173209" });
+    const t = blockText(r);
+    expect(t).toContain("updated 09:41 UTC · first look kept");
+    expect(t).toContain('"value":"triage/2026-12-06/C1-1796549775173209|up"');
+    expect(t).toContain('"action_id":"triage.rate.down"');
+  });
+});
+
+describe("messageText", () => {
+  it("reads a Block Kit post and its attachments", () => {
+    expect(
+      messageText({
+        text: "fallback",
+        blocks: [{ type: "section", text: { text: "*[obs]_CollectorRestarted* is firing" } }, { type: "context", elements: [{ text: "Fired 09:36 UTC" }] }],
+        attachments: [{ text: "Impact: queues lost" }],
+      }),
+    ).toBe("*[obs]_CollectorRestarted* is firing\nFired 09:36 UTC\nImpact: queues lost");
+    expect(messageText({ text: "only text" })).toBe("only text");
+  });
+});
+
+// ------------------------------------------------------------------------------------------- TriageService --
+
+const cfgYaml = `
+mcp:
+  servers:
+    - { name: o2, url: http://o2.test/mcp, allowTools: [SearchSQL] }
+skillPacks: { packs: [issue-triage-moose] }
+o2Gateway: { enabled: true }
+agent: { entries: { triage: [issue-triage-moose] } }
+triage:
+  enabled: true
+  channels: [C1]
+  o2BaseUrl: ${BASE}
+  orgs: { default: o2 }
+`;
+const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", NEOTAGS_CONFIG: "f" };
+const cfg = loadConfig(env, () => cfgYaml);
+
+/** A RunManager whose runs make the given calls and return the given outputs, in submit order. */
+function fakeRuns(plans: ({ output?: TriageOutput; state?: RunResult["state"]; reason?: string } | "refuse")[]) {
+  const inputs: RunInput[] = [];
+  return {
+    inputs,
+    submit(input: RunInput, observer: RunObserver = {}): SubmitResult {
+      inputs.push(input);
+      const plan = plans.shift() ?? {};
+      if (plan === "refuse") return { ok: false, code: "shutting_down", message: "draining" };
+      const id = `run${inputs.length}`;
+      // One query per run, as the runner reports it.
+      input.annotateTool?.({ id: "q1", name: "o2__SearchSQL", args: sqlArgs('SELECT * FROM "triggers" LIMIT 10'), isError: false });
+      observer.toolEnd?.({ id: "q1", name: "o2__SearchSQL", isError: false, output: "10 rows" });
+      const result: RunResult = {
+        id,
+        sessionId: input.sessionId,
+        state: plan.state ?? "done",
+        answer: "",
+        ...(plan.output && { output: plan.output }),
+        ...(plan.reason && { reason: plan.reason }),
+        steps: 1,
+        toolCalls: 1,
+        usage: { inputTokens: 1, outputTokens: 1 },
+        durationMs: 42_000,
+      };
+      return { ok: true, run: { id, sessionId: input.sessionId, state: "done", result: Promise.resolve(result) } as unknown as RunHandle };
+    },
+  };
+}
+
+function fakeSlack() {
+  const calls: { op: string; channel: string; ts: string; m?: Rendered; metadata?: unknown }[] = [];
+  const slack: TriageSlack = {
+    async reply(channel, threadTs, m, metadata) {
+      calls.push({ op: "reply", channel, ts: threadTs, m, metadata });
+      return "1796549800.000100";
+    },
+    async update(channel, ts, m) {
+      calls.push({ op: "update", channel, ts, m });
+    },
+    async messageText() {
+      return "*[obs]_CollectorRestarted* is firing\nImpact: ...";
+    },
+  };
+  return { slack, calls };
+}
+
+const log = pino({ level: "silent" });
+
+async function settle(t: TriageService) {
+  expect(await t.drain(1000)).toBe(true);
+}
+
+describe("TriageService", () => {
+  const at = new Date("2026-12-06T09:37:00Z");
+
+  it("posts at once, then the first look, then the full triage in the same reply, and records both runs", async () => {
+    const runs = fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]);
+    const { slack, calls } = fakeSlack();
+    const store = new MemoryArtifactStore();
+    const t = new TriageService({ cfg, runs, slack, dedupe: new Dedupe(), store, version: "issue-triage-moose@0.4.0", log, now: () => at });
+    await t.onAlert(alert);
+    await settle(t);
+
+    expect(calls.map((c) => c.op)).toEqual(["reply", "update", "update"]);
+    expect(calls[0]).toMatchObject({ channel: "C1", ts: alert.ts, metadata: { event_type: "neotags_triage" } });
+    expect(blockText(calls[1]!.m!)).toContain("First look");
+    expect(blockText(calls[2]!.m!)).toContain("*Real*");
+    expect(blockText(calls[2]!.m!)).toContain("triage/2026-12-06/C1-1796549775173209|up");
+    expect(calls.slice(1).every((c) => c.ts === "1796549800.000100")).toBe(true);
+
+    // Both runs: source triage, the org's server only, structured output; the full run sees the first look.
+    expect(runs.inputs.map((i) => i.source)).toEqual(["triage", "triage"]);
+    expect(runs.inputs[0]).toMatchObject({ mcp: { only: ["o2"] }, budget: { maxSteps: 6, wallClockSec: 150 }, sessionId: "triage:C1:1796549775.173209" });
+    expect(runs.inputs[0]!.context).toMatchObject({ alert: { name: alert.alertName, org: "default", onset: "2026-12-06T09:36:14.980Z" }, message: expect.stringContaining("is firing") });
+    expect(runs.inputs[1]!.context).toMatchObject({ first_look: { verdict: "duplicate" } });
+    expect(runs.inputs[1]!.budget).toBeUndefined();
+
+    const rec = JSON.parse((await store.get("triage/2026-12-06/C1-1796549775173209/run.json"))!.body);
+    expect(rec).toMatchObject({ v: 1, replyTs: "1796549800.000100", version: "issue-triage-moose@0.4.0", phases: { firstLook: { runId: "run1" }, full: { runId: "run2", output: { verdict: "real" } } } });
+    expect(rec.phases.full.evidence[0]).toMatchObject({ id: "E1", output: "10 rows", sql: { stream_name: "triggers" } });
+  });
+
+  it("keeps the first look, rateable, when the full run gives no output", async () => {
+    const runs = fakeRuns([{ output: out() }, { state: "failed", reason: "model unavailable" }]);
+    const { slack, calls } = fakeSlack();
+    const t = new TriageService({ cfg, runs, slack, dedupe: new Dedupe(), log, now: () => at });
+    await t.onAlert(alert);
+    await settle(t);
+    const last = blockText(calls.at(-1)!.m!);
+    expect(last).toContain("*Duplicate*");
+    expect(last).toContain("the full triage didn't finish (model unavailable)");
+    expect(last).toContain("triage.rate.up");
+  });
+
+  it("says so when neither run gives an answer", async () => {
+    const runs = fakeRuns(["refuse", "refuse"]);
+    const { slack, calls } = fakeSlack();
+    const t = new TriageService({ cfg, runs, slack, dedupe: new Dedupe(), log, now: () => at });
+    await t.onAlert(alert);
+    await settle(t);
+    expect(blockText(calls.at(-1)!.m!)).toContain("couldn't finish");
+  });
+
+  it("triages a firing once, and only a firing's first post in a triage channel of this platform and org", async () => {
+    const runs = fakeRuns([]);
+    const { slack, calls } = fakeSlack();
+    const t = new TriageService({ cfg, runs, slack, dedupe: new Dedupe(), log, now: () => at });
+    const skip: AlertEvent[] = [
+      { ...alert, channel: "C2" },
+      { ...alert, status: "resolved" },
+      { ...alert, edited: true },
+      { ...alert, refireCount: 1 },
+      { ...alert, baseUrl: "https://o2-staging.example.com" },
+      { ...alert, org: "other" },
+    ];
+    for (const e of skip) await t.onAlert(e);
+    await t.onAlert(alert);
+    await t.onAlert({ ...alert, ts: "1796549999.000001" }); // the same firing, redelivered as another message
+    await settle(t);
+    expect(calls.filter((c) => c.op === "reply")).toHaveLength(1);
+  });
+
+  it("stores a rating next to the run record and thanks the clicker; anything else is not a rating", async () => {
+    const store = new MemoryArtifactStore();
+    const t = new TriageService({ cfg, runs: fakeRuns([]), slack: fakeSlack().slack, dedupe: new Dedupe(), store, log, now: () => at });
+    const key = "triage/2026-12-06/C1-1796549775173209";
+    expect(await t.onRate(`${key}|down`, "U1", { channel: "C1", messageTs: "1796549800.000100" })).toContain("👎");
+    const listed = await store.list(`${key}/feedback/`);
+    expect(listed.keys).toHaveLength(1);
+    expect(JSON.parse((await store.get(listed.keys[0]!))!.body)).toMatchObject({ rating: "down", user: "U1", channel: "C1", messageTs: "1796549800.000100" });
+    expect(await t.onRate("jobs/x|up", "U1", { channel: "C1" })).toBeUndefined();
+    expect(await t.onRate(`${key}/../jobs|up`, "U1", { channel: "C1" })).toBeUndefined();
+  });
+});
+
+describe("triage config", () => {
+  it("needs channels, the O2 base URL, orgs whose servers exist, and the triage entry's packs", () => {
+    expect(() => loadConfig(env, () => "triage: { enabled: true }")).toThrow(/at least one channel[\s\S]*needs o2BaseUrl[\s\S]*at least one org[\s\S]*entry's skill packs/);
+    expect(() => loadConfig(env, () => `${cfgYaml}\n  firstLook: { maxSteps: 99 }`)).toThrow(/agent.maxSteps/);
+    expect(() => loadConfig(env, () => cfgYaml.replace("{ default: o2 }", "{ default: nope }"))).toThrow(/MCP server .*nope.* is not in mcp.servers/);
+    expect(cfg.agent.wallClockSec.triage).toBe(600);
+  });
+});

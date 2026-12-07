@@ -62,6 +62,9 @@ config:
   #                               # (or llm.vision: true) in the agent chain, else the config is refused at startup
   #   concurrency.exemptUsers: [eval@example.com]   # emails not counted against perUserPerHour (an eval account)
   # mcp: { servers: [...] }       # MCP tools of agent runs; header values come from Secret env vars (headersFromEnv)
+  # Alert triage in O2 alert threads (docs/design/006-alert-triage.md): needs the Slack app's metadata events
+  # (deploy/slack-app-manifest.yaml), agent.entries.triage and o2Gateway or jobsApi enabled; records go to artifacts.s3.
+  # triage: { enabled: true, channels: [C0123456789], o2BaseUrl: https://o2.example.com, orgs: { default: o2 } }
   # skillPacks.dir and sandbox.* are set by the chart from skillPacks and executor below.
   skillPacks:
     packs: []                     # whole packs mounted from skillPacks.configMap (each needs <pack>/SKILL.md)

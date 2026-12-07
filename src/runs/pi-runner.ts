@@ -200,6 +200,12 @@ export class PiAgentRunner implements AgentRunner {
       }),
       sessionId: input.sessionId,
       beforeToolCall: toBeforeToolCall(guard, (id, reason) => toolSpans.denied(id, reason)),
+      ...(input.annotateTool && {
+        afterToolCall: async ({ toolCall, args, result, isError }) => {
+          const note = input.annotateTool!({ id: toolCall.id, name: toolCall.name, args: executedArgs(result) ?? args, isError });
+          return note ? { content: [{ type: "text" as const, text: note }, ...result.content] } : undefined;
+        },
+      }),
       transformContext: async (messages) =>
         compactToBudget(messages, { maxTokens: budget.maxInputTokens, charsPerToken: o.charsPerToken }).messages,
       finishTurn: (turn) => {

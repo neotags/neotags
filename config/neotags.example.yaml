@@ -69,9 +69,10 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
   # charsPerToken: 4                     # lower (e.g. 2-3) for CJK-heavy text so budgets are not overrun
 # Tool-using agent runs (RunManager), started when o2Gateway or jobsApi is enabled.
 # agent:
-#   entries: { o2: [o2-query-assistant] }   # skill packs in the system prompt per entry (must be in skillPacks.packs)
+#   entries: { o2: [o2-query-assistant] }   # skill packs in the system prompt per entry (must be in skillPacks.packs);
+#                                 # entries: o2, slack, job, triage
 #   maxSteps: 30                  # tool-calling turns, then the model answers with what it has
-#   wallClockSec: { slack: 360, o2: 600, job: 900 }
+#   wallClockSec: { slack: 360, o2: 600, job: 900, triage: 600 }
 #   finalReserveSec: 90           # the last seconds of the wall clock are kept for the final answer
 #   images:                       # pasted images in the O2 panel (docs/design/012); needs a model with `vision: true`
 #     enabled: false              # in llm.models.<key> (or llm.vision) in the agent chain; checked at startup
@@ -112,9 +113,19 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #     allowedSpaces: [OPS]        # spaces delivery.confluence may name
 #     testParent: "123456"        # parent of every page on a dry run; unset: a dry run skips Confluence
 # artifacts:                      # routines' period records (lease, run.json, data, bundle); required with routines
-#   s3: { bucket: example-bucket }   # keys under jobs/ only; credentials from the AWS SDK's default chain (IRSA)
+#   s3: { bucket: example-bucket }   # routines: keys under jobs/; triage: under triage/. Credentials from the AWS
+#                                 # SDK's default chain (IRSA)
 # redis:                          # dedupe and session locks across replicas (docs/design/004-shared-state.md);
 #   urlFromEnv: REDIS_URL         # unset: both stay in this Pod's memory. rediss:// for TLS, password in the URL
+# triage:                         # alert triage in O2 alert threads (docs/design/006-alert-triage.md)
+#   enabled: false                # needs the Slack app's message_metadata_* events and metadata.message:read
+#                                 # (deploy/slack-app-manifest.yaml), agent.entries.triage, o2Gateway or jobsApi
+#   channels: []                  # alert channels, e.g. [C0123456789]; other channels' alert posts are ignored
+#   o2BaseUrl: https://o2.example.com   # alerts posted by another O2 platform (another base URL) are ignored
+#   orgs: {}                      # O2 org -> the mcp.servers entry that queries it, e.g. { default: o2 }; a run gets
+#                                 # only that server
+#   firstLook: { maxSteps: 6, wallClockSec: 150 }   # the short run posted first; the full run then replaces it
+#                                 # run records and 👍/👎 ratings: artifacts.s3 under triage/ (else only logged)
 # routines:                       # by name (lowercase, digits, dashes; at most 52): the CronJob's name. Each one is
 #                                 # checked in full at startup, enabled or not; unknown keys are refused
 #   example-daily:
