@@ -76,7 +76,7 @@ export function recordKey(e: Pick<AlertEvent, "org" | "alertId" | "groupKey" | "
 }
 
 const TEXT_NOTE =
-  "This alert came without O2's identity (no rule id, no firing start): `alert` is what its message says, and `first_posted_at` is when its first post of this title arrived. If it is an O2 alert, find its rule by name first; if another tool sent it, check what this O2's data can show and say what it can't.";
+  "This O2 alert was posted without O2's identity (no rule id, no firing start): `alert` is what its message says, and `first_posted_at` is when its first post of this title arrived. Find its rule by the name in the title first.";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms).unref());
 
@@ -135,7 +135,8 @@ export class TriageService {
 
   /**
    * A bot's top-level post (triage.textAlerts): unless it carries `o2_alert` metadata, or its metadata event marks it
-   * within `graceSec`, it is triaged from its text. Posts of one title in `windowMin` are one firing.
+   * within `graceSec`, it is triaged from its text, in the O2 platform and org it links to. A post that links to no
+   * listed platform (another tool's alert) is left alone. Posts of one title in `windowMin` are one firing.
    */
   async onMessage(m: AlertMessage): Promise<void> {
     const t = this.o.cfg.triage;
@@ -143,14 +144,15 @@ export class TriageService {
     if (!t.enabled || !x.enabled || !t.channels.includes(m.channel) || m.hasO2Metadata) return;
     if (!x.bots.includes("*") && !x.bots.includes(m.botId)) return;
     if (m.resolved) return;
-    this.background(this.fromText(m), { channel: m.channel, ts: m.ts });
+    const where = this.platformOf(m.links);
+    if (!where) return;
+    this.background(this.fromText(m, where), { channel: m.channel, ts: m.ts });
   }
 
-  private async fromText(m: AlertMessage): Promise<void> {
+  private async fromText(m: AlertMessage, { baseUrl, org }: { baseUrl: string; org: string }): Promise<void> {
     const x = this.o.cfg.triage.textAlerts;
     await sleep(x.graceSec * 1000);
     if (await this.o.registry.isExact(m)) return;
-    const { baseUrl, org } = this.platformOf(m.links);
     const fp = m.title.toLowerCase();
     const atUs = Math.round(Number(m.ts) * 1e6);
     const first = await this.o.registry.firstSeen(`${baseUrl}|${org}|${fp}`, atUs, x.windowMin * 60_000);
@@ -175,25 +177,25 @@ export class TriageService {
   }
 
   /**
-   * The platform and org a text alert is queried in: the first link to a listed platform (its `org_identifier`, else
-   * textAlerts.org on that platform or its only org), else textAlerts.baseUrl and org.
+   * The platform and org a text alert is queried in: its first link to a listed platform whose org is known (the
+   * link's `org_identifier`, else the platform's only org); undefined when there is none.
    */
-  private platformOf(links: string[]): { baseUrl: string; org: string } {
-    const { platforms, textAlerts: x } = this.o.cfg.triage;
+  private platformOf(links: string[]): { baseUrl: string; org: string } | undefined {
+    const { platforms } = this.o.cfg.triage;
     for (const link of links) {
       const p = platforms.find((q) => link === q.baseUrl || link.startsWith(`${q.baseUrl}/`) || link.startsWith(`${q.baseUrl}?`));
       if (!p) continue;
-      const orgs = Object.keys(p.orgs);
       let param: string | null = null;
       try {
         param = new URL(link).searchParams.get("org_identifier");
       } catch {
         // not a URL after all: the platform still matched
       }
-      const org = param && Object.hasOwn(p.orgs, param) ? param : p.baseUrl === x.baseUrl && x.org ? x.org : orgs.length === 1 ? orgs[0] : undefined;
+      const orgs = Object.keys(p.orgs);
+      const org = param && Object.hasOwn(p.orgs, param) ? param : orgs.length === 1 ? orgs[0] : undefined;
       if (org) return { baseUrl: p.baseUrl, org };
     }
-    return { baseUrl: x.baseUrl!, org: x.org! };
+    return undefined;
   }
 
   /** Joins the event's thread to its firing; the first thread's caller runs the triage, any other catches up. */

@@ -1,8 +1,8 @@
 import { ALERT_EVENT_TYPE } from "./event.js";
 import { messageText } from "./slack.js";
 
-// Alerts from tools that attach no `o2_alert` metadata (an incoming webhook's posts, another alerting tool's): the
-// bot reads what identity it can from the message text (docs/design/006-alert-triage.md §11, "Text alerts").
+// O2 alerts posted without `o2_alert` metadata (an O2 http destination's posts through an incoming webhook): the bot
+// reads what identity it can from the message text (docs/design/006-alert-triage.md §11, "Text alerts").
 
 /** A top-level bot post in a channel: maybe an alert. */
 export interface AlertMessage {

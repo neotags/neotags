@@ -78,10 +78,11 @@ Why not the alternatives, today:
   verdict in the thread and owns the gating. A first look that is later updated, deterministic grouping across
   alerts, the bot's memory and its ratings would then live half in O2 and half in the bot.
 
-**When another system posts the alerts** (an incident system that O2 hands notifications to, another alerting
-tool, an incoming webhook), its posts carry no metadata, and only O2 stays under our control. Those posts are
-triaged from their text (§11, "Text alerts"), with an approximate identity. A posting system that copies the
-`o2_alert` object onto its posts (O2's webhook variable `{alert_slack_metadata}` renders it) makes them exact again.
+**When another system posts the alerts** (an incident system that O2 hands notifications to, an incoming webhook
+of an O2 http destination), its posts carry no metadata, and only O2 stays under our control. Those posts are
+triaged from their text (§11, "Text alerts"), with an approximate identity, as long as they link to the alert's
+O2. A posting system that copies the `o2_alert` object onto its posts (O2's webhook variable
+`{alert_slack_metadata}` renders it) makes them exact again. Other tools' alerts (no O2 link) are not triaged.
 
 Prerequisite: the production bot holds the app's Socket Mode connection (one app, one connection), and alert
 channels invite the bot.
@@ -275,8 +276,8 @@ Each step ships behind `triage.enabled` and `triage.channels`, first on staging.
 
 ## 10. Open questions
 
-1. Decided: the O2 fork change, for both destination types, gives the exact identity; posts without it (another
-   tool's, an incoming webhook's, a later incident system's) are read from their text (§11, "Text alerts").
+1. Decided: the O2 fork change, for both destination types, gives the exact identity; O2 alerts posted without it
+   (an incoming webhook's, a later incident system's) are read from their text (§11, "Text alerts").
 2. Parent rules (§3): kept in this repo's configuration, or read from the skill packs' team files?
 3. Helper width and budget: 3 scouts at 8 steps each is a guess; the first weeks of run records will show the
    token cost per triage.
@@ -294,14 +295,15 @@ What step 1 implements, and where it differs from §2 to §7:
   triage several platforms, e.g. a staging bot on production's alerts. Resolved and other edits are ignored for now.
 - **Text alerts** (`src/triage/text.ts`, `triage.textAlerts`): a top-level post in a triage channel by a listed
   bot (`bots`, or `"*"`; never a person, never this app) that carries no `o2_alert` metadata, from the
-  `message.channels` / `message.groups` events. A post's message event and its metadata event arrive together,
-  so the post waits `graceSec` (default 5 s) and is dropped if its metadata event marked it. Its identity comes
-  from the text: the title (the first attachment's title, else the first line, without markup, emoji codes and
-  `[FIRING]`-style tags), the platform and org of its first link to a listed platform (`org_identifier`), else
-  `textAlerts.baseUrl` and `org`. Posts of the same title in `windowMin` (default 60) are one firing: the first
-  post's time is its onset, and later posts, in any channel, join its threads. Recoveries (`RESOLVED`, `已恢复`,
-  a resolved status line) are skipped. The run gets the message and a note that the rule id and onset are
-  unknown; the reply's footer says "identified from the message text". The run record is
+  `message.channels` / `message.groups` events. Only a post that links to a platform in `triage.platforms` counts:
+  its first such link gives the platform and org (`org_identifier`, else the platform's only org). Other tools'
+  alerts (a Grafana post links to Grafana) are left alone, even from the same incoming webhook. A post's message
+  event and its metadata event arrive together, so the post waits `graceSec` (default 5 s) and is dropped if its
+  metadata event marked it. The title (the first attachment's title, else the first line, without markup, emoji
+  codes and `[FIRING]`-style tags) names the alert. Posts of the same title in `windowMin` (default 60) are one
+  firing: the first post's time is its onset, and later posts, in any channel, join its threads. Recoveries
+  (`RESOLVED`, `[ok]`, `已恢复`, a resolved status line) are skipped. The run gets the message and a note that the
+  rule id and onset are unknown; the reply's footer says "identified from the message text". The run record is
   `triage/<day>/text-<hash>/`.
 - **One triage per firing, every thread** (`src/triage/registry.ts`): an alert with several Slack destinations
   posts the same firing to several channels. Each post's thread joins the firing; the first event claims it, and

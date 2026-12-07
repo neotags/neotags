@@ -353,22 +353,23 @@ describe("TriageService", () => {
   });
 
   describe("text alerts", () => {
-    const textCfg = loadConfig(env, () => `${cfgYaml.replace("channels: [C1]", "channels: [C1, C2]")}  textAlerts: { enabled: true, bots: [BGRAFANA1], baseUrl: ${BASE}, org: default, graceSec: 0 }\n`);
+    const textCfg = loadConfig(env, () => `${cfgYaml.replace("channels: [C1]", "channels: [C1, C2]")}  textAlerts: { enabled: true, bots: [BHOOK1], graceSec: 0 }\n`);
     const twoRuns = () => fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]);
 
-    it("triages a bot's post from its text, once for the same title in its window, in each thread", async () => {
+    it("triages an O2 post from its text, once for the same title in its window, in each thread", async () => {
       const runs = twoRuns();
       const { slack, calls } = fakeSlack();
       const store = new MemoryArtifactStore();
       const t = new TriageService({ cfg: textCfg, runs, slack, registry: new MemoryTriageRegistry(), store, log, now: () => at });
-      await t.onMessage(parseAlertMessage(grafanaPost())!);
-      await t.onMessage(parseAlertMessage(grafanaPost({ channel: "C2", ts: "1796652900.000001" }))!);
+      await t.onMessage(parseAlertMessage(o2Post())!);
+      await t.onMessage(parseAlertMessage(o2Post({ channel: "C2", ts: "1796652900.000001" }))!);
       await settle(t);
 
       expect(runs.inputs).toHaveLength(2);
+      expect(runs.inputs[0]).toMatchObject({ mcp: { only: ["o2"] } });
       expect(runs.inputs[0]!.context).toMatchObject({
-        alert: { name: "[关注][裸金属]裸金属监控Agent不在线", identity: "text", org: "default", first_posted_at: "2026-12-07T14:13:43.812Z" },
-        message: expect.stringContaining("Platform_Compute_BaremetalMonitorAgentDown"),
+        alert: { name: "[critical] [obs]_CollectorRestarted on kube_pod_container_status_restarts_total", identity: "text", org: "default", first_posted_at: "2026-12-07T14:13:43.812Z" },
+        message: expect.stringContaining("Cluster: c1"),
       });
       expect(runs.inputs[0]!.notes!.join("\n")).toContain("without O2's identity");
       expect(calls.filter((c) => c.op === "reply").map((c) => c.channel).sort()).toEqual(["C1", "C2"]);
@@ -380,15 +381,16 @@ describe("TriageService", () => {
       expect((await store.list("triage/2026-12-07/text-")).keys).toHaveLength(1);
     });
 
-    it("never reads a post its o2_alert metadata marked, another bot's post or a recovery", async () => {
+    it("leaves alone another tool's post, one its o2_alert metadata marked, another bot's post and a recovery", async () => {
       const runs = twoRuns();
       const { slack, calls } = fakeSlack();
       const t = new TriageService({ cfg: textCfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
       await t.onAlert(alert);
-      await t.onMessage(parseAlertMessage(grafanaPost({ ts: alert.ts }))!);
-      await t.onMessage(parseAlertMessage(grafanaPost({ bot_id: "BOTHER1", ts: "1796652901.000001" }))!);
-      await t.onMessage(parseAlertMessage(grafanaPost({ ts: "1796652902.000001", attachments: [{ title: "[RESOLVED] [关注]裸金属监控Agent不在线" }] }))!);
-      await t.onMessage(parseAlertMessage(grafanaPost({ ts: "1796652903.000001", metadata: { event_type: "o2_alert" } }))!);
+      await t.onMessage(parseAlertMessage(grafanaPost({ ts: "1796652900.000001" }))!);
+      await t.onMessage(parseAlertMessage(o2Post({ ts: alert.ts }))!);
+      await t.onMessage(parseAlertMessage(o2Post({ bot_id: "BOTHER1", ts: "1796652901.000001" }))!);
+      await t.onMessage(parseAlertMessage(o2Post({ ts: "1796652902.000001" }, "[ok] [obs]_CollectorRestarted on kube_pod_container_status_restarts_total"))!);
+      await t.onMessage(parseAlertMessage(o2Post({ ts: "1796652903.000001", metadata: { event_type: "o2_alert" } }))!);
       await settle(t);
       expect(runs.inputs).toHaveLength(2);
       expect(runs.inputs[0]!.context).toMatchObject({ alert: { id: alert.alertId } });
@@ -398,20 +400,20 @@ describe("TriageService", () => {
     it("queries the platform and org a post links to", async () => {
       const runs = twoRuns();
       const t = new TriageService({ cfg: textCfg, runs, slack: fakeSlack().slack, registry: new MemoryTriageRegistry(), log, now: () => at });
-      const post = grafanaPost({ attachments: [{ title: "[obs]_CollectorRestarted", text: `<${LIVE}/web/alerts?org_identifier=default|Open in OpenObserve>` }] });
-      await t.onMessage(parseAlertMessage(post)!);
+      await t.onMessage(parseAlertMessage(o2Post({}, undefined, LIVE))!);
       await settle(t);
       expect(runs.inputs.map((i) => i.mcp)).toEqual([{ only: ["o2live"] }, { only: ["o2live"] }]);
     });
   });
 });
 
+/** An incoming webhook's post of another tool's alert: it links to no O2. */
 const grafanaPost = (over: Record<string, unknown> = {}) => ({
   type: "message",
   subtype: "bot_message",
   channel: "C1",
   ts: "1796652823.812289",
-  bot_id: "BGRAFANA1",
+  bot_id: "BHOOK1",
   text: "",
   attachments: [
     {
@@ -423,18 +425,34 @@ const grafanaPost = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+/** The same webhook's post of an O2 http destination's alert: its title links to the alert on its O2. */
+const o2Post = (over: Record<string, unknown> = {}, title = "[critical] [obs]_CollectorRestarted on kube_pod_container_status_restarts_total", base = BASE) =>
+  grafanaPost({
+    attachments: [
+      {
+        blocks: [
+          { type: "section", text: { type: "mrkdwn", text: `*<${base}/web/short/7217d816d2730095?org_identifier=default|${title}>*` } },
+          { type: "section", text: { type: "mrkdwn", text: "Cluster: c1" } },
+        ],
+      },
+    ],
+    ...over,
+  });
+
 describe("parseAlertMessage", () => {
   it("reads a bot post's title, links and status", () => {
-    expect(parseAlertMessage(grafanaPost())).toEqual({
+    expect(parseAlertMessage(o2Post())).toEqual({
       channel: "C1",
       ts: "1796652823.812289",
-      botId: "BGRAFANA1",
-      title: "[关注][裸金属]裸金属监控Agent不在线",
+      botId: "BHOOK1",
+      title: "[critical] [obs]_CollectorRestarted on kube_pod_container_status_restarts_total",
       resolved: false,
-      text: expect.stringContaining("告警状态"),
-      links: ["https://grafana.example.com/alerting/grafana/abc/view?orgId=1"],
+      text: expect.stringContaining("Cluster: c1"),
+      links: [`${BASE}/web/short/7217d816d2730095?org_identifier=default`],
       hasO2Metadata: false,
     });
+    expect(parseAlertMessage(grafanaPost())).toMatchObject({ title: "[关注][裸金属]裸金属监控Agent不在线", links: ["https://grafana.example.com/alerting/grafana/abc/view?orgId=1"] });
+    expect(parseAlertMessage(o2Post({}, "[ok] [obs]_CollectorRestarted on kube_pod_container_status_restarts_total"))?.resolved).toBe(true);
     expect(parseAlertMessage(grafanaPost({ attachments: [{ title: "[RESOLVED] disk full" }] }))?.resolved).toBe(true);
     expect(parseAlertMessage(grafanaPost({ attachments: [{ title: "disk full", text: "*告警状态:* resolved" }] }))?.resolved).toBe(true);
     expect(parseAlertMessage(grafanaPost({ metadata: { event_type: "o2_alert" } }))?.hasO2Metadata).toBe(true);
@@ -463,8 +481,7 @@ describe("triage config", () => {
     expect(cfg.triage.platforms[0]!.baseUrl).toBe(BASE);
     expect(cfg.agent.wallClockSec.triage).toBe(600);
     const text = (s: string) => () => loadConfig(env, () => `${cfgYaml}  textAlerts: { enabled: true${s} }\n`);
-    expect(text("")).toThrow(/needs bot ids[\s\S]*needs baseUrl, one of triage.platforms/);
-    expect(text(`, bots: ["*"], baseUrl: ${LIVE}, org: other`)).toThrow(/needs org, one of its platform's orgs/);
-    expect(text(`, bots: ["*"], baseUrl: ${LIVE}, org: default`)).not.toThrow();
+    expect(text("")).toThrow(/needs bot ids/);
+    expect(text(`, bots: ["*"]`)).not.toThrow();
   });
 });

@@ -6034,7 +6034,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <li>Routines configuration, checked in full at startup; one CronJob per routine running fire (submit a period, poll to its outcome); a routine&#39;s runs get only its MCP servers</li>
           <li>Routine periods: fire answers 202 and runs the period in the background under an S3 lease (renewed, taken over once expired); run.json per step; pipeline engine runs a routine type&#39;s steps in the sandbox around one classify run</li>
           <li>Outbox: each Slack target as a message then its files in the thread, Confluence page in a month folder with attachments; every step recorded in delivered.json so a retry only does what is left; owner failure notices</li>
-          <li>Alert triage: O2&#39;s o2_alert message metadata (exact) or another bot&#39;s post read from its text starts one triage per firing, its reply in every thread the firing was posted to (claim and threads in Redis), a first look then the full run (structured output), evidence numbered per MCP call with O2 links built from what ran, 👍/👎 ratings and run records under triage/ in S3</li>
+          <li>Alert triage: O2&#39;s o2_alert message metadata (exact), or an O2 alert another bot posted, read from its text and its O2 link, starts one triage per firing, its reply in every thread the firing was posted to (claim and threads in Redis), a first look then the full run (structured output), evidence numbered per MCP call with O2 links built from what ran, 👍/👎 ratings and run records under triage/ in S3</li>
         </ul>
       </div>
 

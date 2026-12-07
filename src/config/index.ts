@@ -389,17 +389,16 @@ const fileSchema = z.object({
           }),
         )
         .default([]),
-      // Alerts posted without `o2_alert` metadata (an incoming webhook's, another alerting tool's), read from their
-      // text: no rule id, the onset is the first post's time, and posts of one title in `windowMin` are one firing.
+      // Alerts posted without `o2_alert` metadata (an incoming webhook's, O2's http destinations' through one), read
+      // from their text: no rule id, the onset is the first post's time, and posts of one title in `windowMin` are one
+      // firing. Only a post that links to a platform in `platforms` counts: that is where it is queried, and posts of
+      // other tools (no O2 link) are left alone.
       textAlerts: z
         .object({
           enabled: z.boolean().default(false),
           // Bot ids (B...) whose top-level posts in triage.channels are read; "*" for any bot but this one. People's
           // messages never are.
           bots: z.array(z.union([z.literal("*"), z.string().regex(/^B[A-Z0-9]+$/, "a bot id (B...)")])).default([]),
-          // The platform and org a post is queried in when none of its links is to a listed platform.
-          baseUrl: z.url().transform((u) => u.replace(/\/+$/, "")).optional(),
-          org: z.string().regex(O2_ORG_ID, "an O2 org identifier").optional(),
           windowMin: z.number().int().positive().default(60),
           // How long a post waits for its o2_alert metadata event (they arrive together) before it is read as text.
           graceSec: z.number().nonnegative().default(5),
@@ -474,12 +473,8 @@ const fileSchema = z.object({
     if (!cfg.agent.entries.triage?.length) ctx.addIssue({ code: "custom", path: ["agent", "entries", "triage"], message: "triage.enabled needs the triage entry's skill packs" });
     if (!cfg.o2Gateway.enabled && !cfg.jobsApi.enabled) ctx.addIssue({ code: "custom", path: ["triage", "enabled"], message: "needs o2Gateway or jobsApi enabled: agent runs start only with one of them" });
   }
-  const x = t.textAlerts;
-  if (t.enabled && x.enabled) {
-    if (!x.bots.length) ctx.addIssue({ code: "custom", path: ["triage", "textAlerts", "bots"], message: "textAlerts.enabled needs bot ids (or \"*\")" });
-    const p = t.platforms.find((q) => q.baseUrl === x.baseUrl);
-    if (!x.baseUrl || !p) ctx.addIssue({ code: "custom", path: ["triage", "textAlerts", "baseUrl"], message: "textAlerts.enabled needs baseUrl, one of triage.platforms" });
-    else if (!x.org || !Object.hasOwn(p.orgs, x.org)) ctx.addIssue({ code: "custom", path: ["triage", "textAlerts", "org"], message: "textAlerts.enabled needs org, one of its platform's orgs" });
+  if (t.enabled && t.textAlerts.enabled && !t.textAlerts.bots.length) {
+    ctx.addIssue({ code: "custom", path: ["triage", "textAlerts", "bots"], message: "textAlerts.enabled needs bot ids (or \"*\")" });
   }
   if (t.firstLook.maxSteps > cfg.agent.maxSteps) ctx.addIssue({ code: "custom", path: ["triage", "firstLook", "maxSteps"], message: "must not exceed agent.maxSteps" });
   if (t.firstLook.wallClockSec > cfg.agent.wallClockSec.triage) ctx.addIssue({ code: "custom", path: ["triage", "firstLook", "wallClockSec"], message: "must not exceed agent.wallClockSec.triage" });
