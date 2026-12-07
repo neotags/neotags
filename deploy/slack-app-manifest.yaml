@@ -23,14 +23,24 @@ oauth_config:
       - chat:write
       - reactions:write
       - users:read         # resolve display names in the transcript
+      - metadata.message:read   # alert triage: O2's alert posts carry o2_alert message metadata
 settings:
   event_subscriptions:
     request_url: https://neotags.example.com/slack/events
     bot_events:
       - app_mention
       - message.im           # direct messages to the bot
+      - message.channels     # alert triage, triage.textAlerts: other tools' alert posts (public channels)
+      - message.groups       # and in private channels (groups:history)
+      - message_metadata_posted    # alert triage: a new O2 alert post (docs/design/006-alert-triage.md)
+      - message_metadata_updated   # and its edits (resolved, deleted)
+    # Only O2's alert metadata. "*" because the posting app is the one O2 is configured with (often this one);
+    # replace it with that app's id when you know it.
+    metadata_subscriptions:
+      - app_id: "*"
+        event_type: o2_alert
   interactivity:
-    is_enabled: true     # the Undo button
+    is_enabled: true     # the Undo button and the triage rating buttons
     request_url: https://neotags.example.com/slack/events
   org_deploy_enabled: false
   socket_mode_enabled: false   # true for slack.mode: socket (needs an app-level token with connections:write; drop both request_url lines)

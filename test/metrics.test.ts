@@ -20,7 +20,7 @@ const manager = (concurrency = 1) =>
     perUserPerHour: 100,
     maxSteps: 30,
     maxInputTokens: 100_000,
-    wallClockSec: { o2: 600, slack: 360, job: 600 },
+    wallClockSec: { o2: 600, slack: 360, job: 600, triage: 600 },
     finalReserveSec: 90,
     abortGraceMs: 50,
   });
@@ -61,6 +61,7 @@ describe("metrics", () => {
       neotags_draining: 0,
       'neotags_shared_state_errors_total{op="dedupe"}': 0,
       'neotags_shared_state_errors_total{op="session_lock"}': 0,
+      'neotags_shared_state_errors_total{op="triage"}': 0,
     });
     expect(page).toContain("# TYPE neotags_shared_state_errors_total counter");
     expect(page.endsWith("\n")).toBe(true);

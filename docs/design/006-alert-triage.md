@@ -1,0 +1,339 @@
+# neotags — Design 006: Alert triage in the alert's Slack thread
+
+Status: **step 1 built** (§11), steps 2 to 4 designed · Date: 2026-12-07
+
+When an OpenObserve (O2) alert fires, the bot posts a first look in the alert's Slack thread within minutes and
+replaces it with a full triage when the investigation ends. It groups related alerts deterministically, remembers
+what it already reported, links every claim to a query an engineer can open, and records 👍/👎 for evals.
+Read-only throughout (autonomy L0): no write tool reaches a triage run.
+
+This design covers six pieces that the earlier plan split across separate documents: the alert entry (an event
+inbox with one source), grouping, the two-phase run with helpers, the evidence ledger and its links, a first
+memory (run records and `reported`), and ratings. Each section ends with what it adds to the code.
+
+Not covered: actions on systems, root cause beyond the ranked hypotheses, alert sources other than O2, and
+learned memory (lessons distilled from runs); §6 keeps the evidence that a later learning job needs.
+
+## 1. Flow
+
+```mermaid
+flowchart LR
+  O2[O2 posts the alert<br/>with metadata o2_alert] --> S[Slack]
+  S -->|message_metadata_posted| IN[Inbox: AlertEvent]
+  IN --> G[Grouper<br/>deterministic]
+  G -->|member of an open group| M[One-line reply:<br/>grouped with &lt;primary&gt;]
+  G -->|new primary| R{reported?<br/>same fingerprint}
+  R -->|yes| Q[No post;<br/>counter on the old reply]
+  R -->|no| P0[Phase 0: facts<br/>code, no model]
+  P0 --> P1[Phase 1: first look<br/>one model call]
+  P1 --> POST[Thread reply<br/>+ 👍/👎]
+  P1 --> P2[Phase 2: lead + scouts<br/>+ reviewer]
+  P2 --> UPD[Same reply, updated]
+  UPD --> RR[(Run record)]
+  POST --> RR
+```
+
+Latency targets: the first look in the thread at p50 ≤ 2 minutes and p95 ≤ 5 minutes after O2 posts the alert;
+the full triage at p50 ≤ 10 minutes. A phase that misses its deadline degrades (§4), it never blocks the post.
+
+## 2. Entry: alert events from O2's own Slack posts
+
+O2 already posts the alert to its channel with the bot's Slack app (`slack_app` destination) and keeps one row
+per firing: `alert_id`, `group_key`, `firing_started_at`, `channel_id`, `message_ts`, `refire_count`. Those are
+exactly the keys this design needs, so the entry takes them from that post instead of from a separate webhook.
+
+**O2 side (fork change).** Every message the `slack_app` destination posts or edits for an alert carries Slack
+message metadata. A webhook (`http`) destination that posts to a Slack incoming webhook carries the same object in
+its template (`"metadata": {...}` in the request body), from template variables O2 fills in:
+
+```json
+{"event_type": "o2_alert",
+ "event_payload": {"v": 1, "org": "default", "alert_id": "<KSUID>", "alert_name": "[site]_Rule",
+                   "group_key": "<O2 group key>", "group_labels": {"host": "…", "cluster": "…"},
+                   "firing_started_at": 1796402451000000, "status": "firing|resolved|deleted|disabled",
+                   "priority": 2, "refire_count": 0, "base_url": "https://o2.example.com"}}
+```
+
+**Slack app.** Scope `metadata.message:read`; events `message_metadata_posted` and `message_metadata_updated`;
+`metadata_subscriptions: [{app_id: <the posting app>, event_type: o2_alert}]` (the public manifest says `"*"`, since
+the posting app is whichever one O2 is configured with). The event carries `channel_id`, `message_ts` and the
+payload, so the bot neither parses message text nor searches history. The bot's own posts carry a different event
+type (`neotags_triage`), so it can never trigger itself.
+
+**Inbox.** `src/inbox/` turns the event into an `AlertEvent` and dedupes it on
+`(org, alert_id, group_key, firing_started_at, status)` with the existing `EventDedupe` (004). Only
+`status: firing` with `refire_count: 0` starts work; `resolved` updates the run record and, while phase 2 is still
+running, a "resolved at …" line in the reply; repeats of the same firing (`refire_count > 0`) only bump a counter.
+Channels must be in `triage.channels`; others are ignored.
+
+Why not the alternatives, today:
+
+- **An O2 webhook destination** alone has no `message_ts`. O2 doesn't post a Slack-app alert when it evaluates:
+  it queues a `slack_outbound` event that the leader posts later, and only then stores the message's channel and
+  ts, which no API returns. The webhook body is only the destination's rendered template: one POST per firing
+  group, again at each repeat after the silence, and on recovery only with `notify_on_recovery`. Before the fork
+  change its variables carried no alert id, group key or firing start (`{alert_start_time}` is the evaluated
+  window's start, `{episode_id}` exists only with `notify_on_recovery`).
+- **O2's own auto-investigate** (`auto_investigate` on the destination, the `sre-rca` agent type) renders O2's
+  verdict in the thread and owns the gating. A first look that is later updated, deterministic grouping across
+  alerts, the bot's memory and its ratings would then live half in O2 and half in the bot.
+
+**When another system posts the alerts** (an incident system that O2 hands notifications to, an incoming webhook
+of an O2 http destination), its posts carry no metadata, and only O2 stays under our control. Those posts are
+triaged from their text (§11, "Text alerts"), with an approximate identity, as long as they link to the alert's
+O2. A posting system that copies the `o2_alert` object onto its posts (O2's webhook variable
+`{alert_slack_metadata}` renders it) makes them exact again. Other tools' alerts (no O2 link) are not triaged.
+
+Prerequisite: the production bot holds the app's Socket Mode connection (one app, one connection), and alert
+channels invite the bot.
+
+Adds: `src/inbox/` (event types, Slack metadata source, dedupe), `src/gateway/slack.ts` (the two metadata events,
+`reaction_added`, `reaction_removed`), config `triage.channels`, manifest changes.
+
+## 3. Grouping, in code
+
+Two levels, both deterministic; the model never decides membership.
+
+**Same firing.** The O2 identity `(org, alert_id, group_key, firing_started_at)`. O2 threads its own repeats of
+one firing; the bot keeps one session per firing.
+
+**Incident group.** Different alerts that share an identity and start close together join one group:
+
+1. Identity labels come from `group_labels` in this order: `host`, `cluster` (or `k8s_cluster_name`), `dc` plus
+   `service`. Two alerts match when they share the first label both have.
+2. Onset within `triage.groupWindowSec` (default 900) of the group's first onset.
+3. Explicit parent rules in configuration take precedence, for causes that fan out across identities, for example
+   "`MetricsPipelineStale` on cluster X is the parent of any `*Stale` or `*NoData` alert on cluster X".
+4. The earliest onset is the primary; ties break on `alert_id`. A group stays open while any member is firing and
+   for `groupWindowSec` after the last member resolves.
+
+Groups live in Redis (one hash per open group, an index per identity label, TTL), with every join and close
+appended to the primary's run record, so a group can be rebuilt and audited.
+
+**What is posted.** The primary's thread gets the triage. A member's thread gets one deterministic line, with no
+model call: "Grouped with `<primary alert>` (<link to its thread>), N alerts in the group." The primary's reply
+lists the members with links and counts. The model sees the group in phase 0's facts and may say a member looks
+unrelated; that note is shown, and splitting stays a human action (a later button).
+
+Adds: `src/triage/group.ts` (pure function over events plus a Redis store, unit-tested with recorded event
+sequences), config `triage.groupWindowSec`, `triage.parents`.
+
+## 4. The run: facts, first look, investigation
+
+One triage is one run with three phases under one trace (`invoke_agent triage`, phases and helpers as child
+spans). It has its own slot class, `triage`, so an alert storm can't starve the O2 panel, and a per-rule rate
+window (one new triage per alert rule per `triage.ruleWindowSec`).
+
+### Phase 0: facts (code, no model, target ≤ 20 s)
+
+Fixed calls through the same MCP tools and tool guard as the model, each recorded in the evidence ledger (§5):
+
+- `GetAlert`: the query, `trigger_condition`, priority, description, `rule_url`, folder and owner.
+- `triggers` for the alert's key: the last 7 days of firing evaluations (onsets), and every evaluation in the
+  triage window (one period plus 1 hour before the onset to now).
+- The rule's own query re-run for the group, over the period that ended at the onset, and now.
+- The group (§3) and memory (§6): the last report for this firing or rule, and the last three triages of the rule
+  with their ratings.
+
+The facts pack is a JSON object. Phase 1 and phase 2 start from it, and the run record keeps it.
+
+### Phase 1: first look (one model call, tools off, target ≤ 60 s)
+
+Input: the facts pack and the alert message. Output through `submit_output` (003 §3):
+`{verdict: real|false_positive|duplicate|unconfirmed, confidence, urgency, state, reason, claims: [{text,
+evidence: [E#]}], next_checks: [...]}`. Code renders it (§5) and posts the thread reply, marked "First look ·
+investigating". When the call fails or misses 4 minutes, code posts a facts-only card instead (onset, firing
+evaluations, value against threshold, group, links): still within the 5-minute target, never empty.
+
+### Phase 2: investigation (lead, scouts, reviewer; target ≤ 10 min, cap 15)
+
+- **Lead.** The existing agent runner with the triage skill pack, started with the facts pack and the first look.
+  Its first output is a plan: two to four hypotheses, each with what would confirm or rule it out.
+- **Scouts.** Code runs one scout per hypothesis in parallel: in-process child runs with read-only O2 tools, the
+  hypothesis as the task, a budget of 8 tool steps and 180 s, and their own slot class so parents can never
+  deadlock on children. Each returns `{status: supports|refutes|undecided, claims: [{text, evidence: [E#]}]}`.
+  Scouts write only to the shared ledger; they don't see each other.
+- **Lead synthesis.** The lead reads the scouts' results and may run up to 5 more calls, then submits the final in
+  the phase 1 schema plus `root_cause`, `hypotheses` (status per hypothesis), `owner`, `related_changes` and
+  `kept|revised|overturned` against the first look.
+- **Reviewer.** One model call without tools, on a different model when the chain has one. It gets the final and
+  the ledger and answers per claim: supported, number mismatch, or unsupported. Unsupported claims move to
+  "Not confirmed"; a verdict that loses its support becomes `unconfirmed`. Code applies the result; the reviewer
+  never edits text.
+- **Post.** Code updates the same reply (`chat.update`): "Updated HH:MM UTC · first look kept / revised /
+  overturned". One reply per firing, as the acceptance criteria ask; the revision line keeps what changed visible.
+
+Cancellation: the run continues when the alert resolves (the reply notes it); a deleted or disabled alert stops it.
+
+Adds: `src/triage/run.ts` (phases, deadlines, degrade paths), `src/runs/children.ts` (child runs, slot class,
+per-child budgets), the `triage` and `triage-helper` slot classes in `agent.concurrency`, the output schemas,
+spans per phase and child.
+
+## 5. Evidence: a ledger in code, links an engineer can open
+
+Every tool call of a triage run, from phase 0 and from any model, goes through the ledger:
+
+| Field | Content |
+|---|---|
+| `id` | `E1`, `E2`, … in call order |
+| `tool`, `org` | as called |
+| `stream`, `type` | logs, traces or metrics |
+| `query` | the SQL or PromQL exactly as executed, including the `LIMIT` the guard added |
+| `from`, `to` | absolute, microseconds; never relative |
+| `digest` | row or series count, the first rows or per-series min/max/last, capped at 2 KB |
+| `result_ref` | the full result in the run record (§6), so the evidence survives O2 retention |
+| `link` | built by code |
+
+**Links.** Built from the ledger, never by the model, in the O2 web app's own formats:
+
+- Logs or traces: `<base>/web/logs?org_identifier=<org>&stream_type=<type>&stream=<stream>&from=<us>&to=<us>`
+  `&sql_mode=true&query=<base64 of the SQL>`, the scheme the O2 panel's own "View in Logs" uses. The page
+  opens with the same query, window and org the bot ran.
+- Metrics: the metrics page with the PromQL and the same window.
+- Trigger history: the logs link for the `triggers` query; the alert itself: its alert page.
+- A link over 1,500 characters goes through O2's short-link API (`POST /api/<org>/short`).
+
+**Claims.** The model cites ledger IDs only (`[E3]`); it never writes a URL. The renderer turns each ID into a
+link labelled with what it shows ("firing evaluations, 7 d"). A claim without an ID, or with an ID the ledger
+doesn't have, is dropped into "Not confirmed". Every number in a claim must appear in a cited entry's digest or in
+the alert message; a mismatch is flagged by the reviewer check and by code, and the claim moves to "Not
+confirmed".
+
+**What an engineer gets.** Each evidence line: the finding, then `query · window (UTC) · result · [open]`. The
+link runs under the engineer's own O2 permissions; a stream the bot may read but the engineer may not answers
+403 for them, so the line names the stream.
+
+**Checked in evals.** A link checker opens every link of a run's reply, re-runs its query through the O2 API with
+the eval account, and compares the row count with the digest (exact for closed windows).
+
+Adds: `src/triage/ledger.ts` (wrapping the MCP tools of a triage run), `src/triage/links.ts`,
+`src/triage/render.ts` (Slack blocks from the schema and the ledger, size limits), the link checker in the eval set.
+
+## 6. Memory, first version: run records and `reported`
+
+Three layers, kept apart: evidence (append-only, never edited), derived memory (rebuilt from evidence), and
+systems of record (O2, git, the KB; always queried live, never copied).
+
+**Run record (evidence).** In the artifact store (003 §7, S3 with conditional writes) under
+`triage/<YYYY-MM-DD>/<run_id>/`: `run.json` (the alert event, group, versions of packs, model chain and image,
+phase timings, outcome, message refs), `ledger.jsonl`, `results/E#.json`, `facts.json`, each phase's output,
+and `feedback/` (§7). Objects are written once; changes are new objects.
+
+**`reported` (derived).** One entry per firing and per incident group: the verdict, a fingerprint, the reply's
+`message_ts`, the time. Kept in Redis with a TTL of `triage.reportedTtlSec` (default 24 h) and rebuilt from run
+records when Redis is empty. The fingerprint is computed by code from phase 0's facts: the rule's version (its
+`alert_id` and `updated_at`), the set of group labels firing, the value against the threshold in coarse buckets,
+and the top three error signatures of the rule's own query.
+
+**Re-fire with no new information.** A new firing of the same alert group, or a new member of a group already
+reported, runs phase 0 only. When its fingerprint equals the reported one within the TTL, nothing new is posted:
+the existing reply's line "Re-fired N× since, nothing new" is updated, and the new alert message gets a 🔁
+reaction with a link back. When the fingerprint differs, the run continues, and phase 1 is told what changed and
+what was reported before.
+
+**Precedent (read).** Phase 0 loads the last three triages of the same rule (any group) with their verdicts and
+ratings, by key, not by similarity. The model sees them as hypotheses to check, never as evidence: they are not in
+the ledger and can't be cited.
+
+**Write gates.** Only code writes memory. No model-authored notes in this version; lessons distilled from runs
+and promoted by review are a later design, which these records are kept for.
+
+Adds: `src/triage/memory.ts` (records, `reported`, fingerprint), config `triage.reportedTtlSec`.
+
+## 7. Ratings
+
+The triage reply ends with two buttons, 👍 and 👎 (action `triage:rate`, value `<run_id>:up|down`), and an overflow
+with reasons: wrong verdict, wrong cause, missing evidence, broken link, noise. A rating opens an optional
+one-line comment modal. 👍/👎 reactions on the reply count too, as a weaker signal.
+
+Each rating is stored three ways: an object `feedback/<ts>-<user>.json` in the run record (the last one per user
+counts), an event `neotags.feedback` on the run's trace, and a log line for dashboards. The clicker gets an
+ephemeral "recorded". An export script turns rated runs into eval cases: the facts pack and alert as input, the
+verdict and rating as labels, and the reason as the rubric hint.
+
+Adds: the `triage:rate` action and modal in `src/gateway/slack.ts`, `src/triage/feedback.ts`, scopes
+`reactions:read`, the export script.
+
+## 8. Safety and budgets
+
+- No write tools: triage runs get only the read-only MCP tools of the existing allowlists; helpers get a subset.
+- Alert text and tool results are untrusted input, as in every run (`<job_input>`, tool outputs).
+- Budgets per run: phase deadlines (§4), steps per helper, a token cap per run, the per-rule rate window and the
+  `triage` slot class. A storm becomes one group and one investigation.
+- Every decision that changes what is posted (dedupe, group join, `reported` match, degrade) is a span event and
+  a line in the run record.
+
+## 9. Rollout
+
+| Step | Adds | Acceptance criterion it meets |
+|---|---|---|
+| 1 | Entry, first look, full run, ledger, links, render, ratings, run records (as built: §11) | first look under 5 min; evidence links; ratings stored |
+| 2 | Grouping and `reported` | duplicates grouped; no post on a re-fire with nothing new |
+| 3 | Phase 2: lead, scouts, reviewer; the reply updated in place | full triage; independent check |
+| 4 | Eval export, link checker, dashboards of ratings and latency | evals from ratings |
+
+Each step ships behind `triage.enabled` and `triage.channels`, first on staging.
+
+## 10. Open questions
+
+1. Decided: the O2 fork change, for both destination types, gives the exact identity; O2 alerts posted without it
+   (an incoming webhook's, a later incident system's) are read from their text (§11, "Text alerts").
+2. Parent rules (§3): kept in this repo's configuration, or read from the skill packs' team files?
+3. Helper width and budget: 3 scouts at 8 steps each is a guess; the first weeks of run records will show the
+   token cost per triage.
+4. Where engineers read "what the bot saw" beyond the O2 links: a Confluence page per run, or a small viewer over
+   the run record.
+
+## 11. Step 1 as built
+
+What step 1 implements, and where it differs from §2 to §7:
+
+- **Entry** (`src/triage/event.ts`, `src/gateway/slack.ts`): the two metadata events, parsed with a strict schema
+  (payload `v: 1`); a malformed payload or another event type is dropped. Only a firing's posts (`status: firing`,
+  not an edit, `refire_count: 0`) in `triage.channels` count, from an O2 platform in `triage.platforms` (matched on
+  the payload's `base_url`) and an org listed for it; that org's MCP server is the run's only one. One bot can
+  triage several platforms, e.g. a staging bot on production's alerts. Resolved and other edits are ignored for now.
+- **Text alerts** (`src/triage/text.ts`, `triage.textAlerts`): a top-level post in a triage channel by a listed
+  bot (`bots`, or `"*"`; never a person, never this app) that carries no `o2_alert` metadata, from the
+  `message.channels` / `message.groups` events. Only a post that links to a platform in `triage.platforms` counts:
+  its first such link gives the platform and org (`org_identifier`, else the platform's only org). Other tools'
+  alerts (a Grafana post links to Grafana) are left alone, even from the same incoming webhook. A post's message
+  event and its metadata event arrive together, so the post waits `graceSec` (default 5 s) and is dropped if its
+  metadata event marked it. The title (the first attachment's title, else the first line, without markup, emoji
+  codes and `[FIRING]`-style tags) names the alert. Posts of the same title in `windowMin` (default 60) are one
+  firing: the first post's time is its onset, and later posts, in any channel, join its threads. Recoveries
+  (`RESOLVED`, `[ok]`, `已恢复`, a resolved status line) are skipped. The run gets the message and a note that the
+  rule id and onset are unknown; the reply's footer says "identified from the message text". The run record is
+  `triage/<day>/text-<hash>/`.
+- **One triage per firing, every thread** (`src/triage/registry.ts`): an alert with several Slack destinations
+  posts the same firing to several channels. Each post's thread joins the firing; the first event claims it, and
+  that Pod runs the triage once and posts or updates the reply in every thread that has joined. A thread whose
+  event reaches another Pod, or arrives later, posts the current state itself and keeps its reply up to date until
+  the final one. The registry (threads, replies, the latest rendered state, the claim) is in Redis when configured,
+  else in the Pod, for 24 hours; while Redis fails a Pod falls back to its own, so a firing may be triaged twice,
+  never not at all.
+- **First look**: a short agent run (`triage.firstLook`, default 6 steps and 150 s) with the triage packs and
+  tools, not phase 0's fixed queries plus a tool-less call. The skill already does phase 0's checks first, and a
+  deterministic facts pack is what step 2's fingerprint needs; it comes with step 2.
+- **Full triage**: one run of the same packs with the default budget (`agent.wallClockSec.triage`, 600 s), given
+  the first look to check. Scouts and the reviewer are step 3.
+- **Runs**: source `triage` (`agent.entries.triage`), in the shared `agent.concurrency` pool, rate limited per
+  session; only the alert's org's MCP server (`mcp.only`); results through `submit_output` (`src/triage/output.ts`).
+- **Evidence** (`src/triage/ledger.ts`): `RunInput.annotateTool` lets the entry put a line before a tool result
+  the model reads (pi's `afterToolCall`); triage numbers each MCP result that ran (`Evidence E3: cite this result
+  as [E3]`) and records its executed arguments and output. The output cites ids; an id the run never had is shown
+  as such. SQL evidence links to the O2 logs page with the query, window and org that ran (the panel's own "View
+  in Logs" scheme). PromQL evidence shows the query and window without a link: O2 has no deep link for PromQL that
+  the panel uses. Short links and the link checker are step 4.
+- **Reply** (`src/triage/render.ts`): posted at once ("looking into this alert"), replaced by the first look, then
+  by the full triage with "updated HH:MM UTC · first look kept / revised / overturned". If the full run gives no
+  result, the first look stays, marked as all there is; if neither does, the reply says to triage by hand.
+- **Ratings**: 👍/👎 buttons on the final reply (action `triage.rate.up|down`, value `<record key>|up|down`), the
+  same in every thread of the firing. Each click is stored as `feedback/<epoch ms>-<user>.json` next to the run
+  record, with the channel and message it came from, and logged. Reasons, the comment modal and reactions are
+  later.
+- **Run record**: `triage/<YYYY-MM-DD>/<alert id>-<hash>/run.json` in `artifacts.s3` (the firing's start day and a
+  hash of the firing key, so every Pod and thread names the same record): the alert event, the threads and their
+  replies, the skill packs' versions, each run's id, trace id, state, timing, output and evidence (output capped
+  at 4000 characters). Without a bucket, records and ratings are only logged. A bucket policy that allows only
+  `jobs/` must allow `triage/` too.

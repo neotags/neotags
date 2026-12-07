@@ -4,6 +4,8 @@ import type { Config } from "../config/index.js";
 import { authorize } from "../guardrails/policy.js";
 import type { Router } from "../router/index.js";
 import { createSlackReader, type SlackReader, type SlackWebApi } from "../tools/slack.js";
+import { parseAlertEvent, type AlertEvent } from "../triage/event.js";
+import { parseAlertMessage, type AlertMessage } from "../triage/text.js";
 import type { Notifier, ReplyTarget, Task } from "../task.js";
 import { Dedupe, type EventDedupe } from "./dedupe.js";
 import { isDmMessage, type MaybeDm } from "./dm.js";
@@ -19,7 +21,20 @@ export interface SlackDeps {
   slack: SlackReader;
 }
 
-export function createSlack(cfg: Config, log: Logger, makeRouter: (d: SlackDeps) => Router, dedupe: EventDedupe = new Dedupe()) {
+/** Alert triage's entry points (src/triage/service.ts); read on each event, since triage starts after the gateway. */
+export interface TriageHooks {
+  onAlert(e: AlertEvent): Promise<void>;
+  onMessage(m: AlertMessage): Promise<void>;
+  onRate(value: string, user: string, where: { channel: string; messageTs?: string }): Promise<string | undefined>;
+}
+
+export function createSlack(
+  cfg: Config,
+  log: Logger,
+  makeRouter: (d: SlackDeps) => Router,
+  dedupe: EventDedupe = new Dedupe(),
+  triage: () => TriageHooks | undefined = () => undefined,
+) {
   const health = (_req: unknown, res: { writeHead(c: number): unknown; end(b: string): unknown }) => {
     res.writeHead(200);
     res.end("ok");
@@ -169,11 +184,20 @@ export function createSlack(cfg: Config, log: Logger, makeRouter: (d: SlackDeps)
     });
   });
 
-  // 1:1 messages to the app's Messages tab arrive as `message.im` (no @mention). Channel/group traffic
-  // stays mention-only.
+  // 1:1 messages to the app's Messages tab arrive as `message.im` (no @mention) and become tasks. Channel and group
+  // messages (message.channels / .groups) never do: alert triage reads other bots' top-level posts (triage.textAlerts);
+  // Bolt drops this app's own.
   app.event("message", async ({ event, body, context }) => {
     const e = event as unknown as MaybeDm;
-    if (!isDmMessage(e)) return;
+    if (!isDmMessage(e)) {
+      const hooks = triage();
+      const alert = hooks ? parseAlertMessage(event) : undefined;
+      if (!hooks || !alert) return;
+      const eventId = (body as { event_id?: string }).event_id ?? `message:${alert.channel}:${alert.ts}`;
+      if (await dedupe.isDuplicate(eventId)) return;
+      await safely("triage", () => hooks.onMessage(alert), { eventId });
+      return;
+    }
     const eventId = (body as { event_id?: string }).event_id ?? `${e.channel}:${e.ts}`;
     if (await dedupe.isDuplicate(eventId)) return;
 
@@ -187,6 +211,36 @@ export function createSlack(cfg: Config, log: Logger, makeRouter: (d: SlackDeps)
       files: fileCount(e),
       dm: true,
     });
+  });
+
+  // O2's alert posts and their edits carry `o2_alert` message metadata (docs/design/006-alert-triage.md §2); the app
+  // subscribes to that event type only. Not a task: triage posts its own reply (src/triage/), after its own checks.
+  for (const type of ["message_metadata_posted", "message_metadata_updated"] as const) {
+    app.event(type, async ({ event, body }) => {
+      const hooks = triage();
+      if (!hooks) return;
+      const alert = parseAlertEvent(event);
+      if (!alert) return;
+      const eventId = (body as { event_id?: string }).event_id ?? `${type}:${alert.channel}:${alert.ts}`;
+      if (await dedupe.isDuplicate(eventId)) return;
+      await safely("triage", () => hooks.onAlert(alert), { eventId });
+    });
+  }
+
+  // Triage rating buttons. Not `<skill>:<action>`: no skill behind them. Only in triage channels.
+  app.action(/^triage\.rate\.(up|down)$/, async ({ ack, action, body, respond }) => {
+    await ack();
+    const hooks = triage();
+    const channel = (body as { channel?: { id?: string } }).channel?.id;
+    if (!hooks || !channel || !cfg.triage.channels.includes(channel)) return;
+    const messageTs = (body as { message?: { ts?: string } }).message?.ts;
+    const value = (action as { value?: string }).value ?? "";
+    try {
+      const text = await hooks.onRate(value, body.user.id, { channel, ...(messageTs && { messageTs }) });
+      if (text) await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text }).then(() => {}), { action: "triage.rate" });
+    } catch (err) {
+      log.error({ err }, "triage rating failed");
+    }
   });
 
   // Button clicks (e.g. Undo). Action ids are `<skill>:<action>`; the same allowlists apply.

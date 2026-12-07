@@ -24,6 +24,9 @@ import { allSkills, selectSkills } from "./skills/registry.js";
 import { startTelemetry } from "./telemetry/index.js";
 import { setAgentVersions } from "./telemetry/spans.js";
 import { createRedis, RedisDedupe, RedisSessionLock } from "./state/redis.js";
+import { TriageService } from "./triage/service.js";
+import { MemoryTriageRegistry, RedisTriageRegistry } from "./triage/registry.js";
+import { triageSlack, type TriageWebApi } from "./triage/slack.js";
 import { HttpOnyxClient, type OnyxClient } from "./tools/onyx.js";
 
 // Kubernetes sends SIGTERM then waits terminationGracePeriodSeconds (default 30s) before SIGKILL.
@@ -77,6 +80,9 @@ const sessionLock = redis && new RedisSessionLock(redis, log);
 const skills = selectSkills(allSkills(), cfg.skills.disabled);
 log.info({ skills: skills.map((s) => s.name), disabled: cfg.skills.disabled }, "skills registered");
 
+// Alert triage (docs/design/006-alert-triage.md): started with the agent runs below, when triage.enabled. Read by the
+// Slack gateway on each alert event.
+let triage: TriageService | undefined;
 const slackGateway = createSlack(cfg, log, ({ notifier, slack }) =>
   new Router({
     botName: cfg.bot.name,
@@ -106,6 +112,7 @@ const slackGateway = createSlack(cfg, log, ({ notifier, slack }) =>
       },
   }),
   redis && new RedisDedupe(redis, pod, log),
+  () => triage,
 );
 // Agent runs (the O2 entry and routines' internal API): MCP tools, the sandbox and the skill packs behind the run
 // manager. Both share the in-cluster port (o2Gateway.port), routed by path.
@@ -130,10 +137,11 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   // Slack tasks are short; agent runs get agent.drainSec, which the pod's grace period must cover.
   // Routine periods are interrupted at once, not failed: their lease is released and the fire command submits the
   // period again, to a Pod that is not going away.
-  const [tasksDone, runsDone, periodsDone] = await Promise.all([
+  const [tasksDone, runsDone, periodsDone, triagesDone] = await Promise.all([
     slackGateway.drain(DRAIN_TIMEOUT_MS),
     runs?.drain(cfg.agent.drainSec * 1000) ?? true,
     routines?.drain(DRAIN_TIMEOUT_MS) ?? true,
+    triage?.drain(cfg.agent.drainSec * 1000) ?? true,
   ]);
   if (!tasksDone) {
     log.warn("timed out waiting for in-flight tasks");
@@ -145,6 +153,10 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   }
   if (!runsDone) {
     log.warn("agent runs still going after agent.drainSec were aborted");
+    code = 1;
+  }
+  if (!triagesDone) {
+    log.warn("alert triages still going after agent.drainSec");
     code = 1;
   }
   await sessionLock?.releaseAll();
@@ -217,6 +229,20 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled) {
         });
       }
       routes["/internal/"] = createInternalApi({ keys: cfg.secrets.jobKeys ?? {}, jobs, log, ...(routines && { routines }) }).route;
+    }
+    if (cfg.triage.enabled) {
+      const bucket = cfg.artifacts.s3?.bucket;
+      if (!bucket) log.warn("triage: artifacts.s3 is not set; run records and ratings are only logged");
+      triage = new TriageService({
+        cfg,
+        runs,
+        slack: triageSlack(slackGateway.app.client as unknown as TriageWebApi),
+        registry: redis ? new RedisTriageRegistry(redis, log) : new MemoryTriageRegistry(),
+        ...(bucket && { store: new S3ArtifactStore({ bucket }) }),
+        ...(versions.triage && { version: versions.triage }),
+        log,
+      });
+      log.info({ channels: cfg.triage.channels, platforms: cfg.triage.platforms }, "triage enabled");
     }
     const metrics = createMetrics({ runs, capacity: cfg.agent.concurrency.total, ...(jobSlots && { jobSlots }), draining: () => shuttingDown });
     port = createPortServer({ routes, log, name: "agent api", metrics });

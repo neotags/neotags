@@ -167,6 +167,27 @@ describe("PiAgentRunner", () => {
     expect(events).toEqual(["start:o2__SearchSQL", "end:o2__SearchSQL:error", "start:shell", "end:shell:error"]);
   });
 
+  it("puts the entry's annotation before a tool result the model reads, with the arguments that ran", async () => {
+    const echo: AgentTool<any> = {
+      name: "o2__SearchSQL",
+      label: "search",
+      description: "search",
+      parameters: obj({ sql: str() }),
+      execute: async () => ({ content: [{ type: "text", text: "rows: 3" }], details: undefined }),
+    };
+    const { runner, stream } = setup([callTool("o2__SearchSQL", { sql: "SELECT 1" }), say("draft"), say("final")], { opts: { tools: [echo] } });
+    const seen: unknown[] = [];
+    const annotateTool = (c: { name: string; args: unknown; isError: boolean }) => {
+      seen.push(c.args);
+      return c.isError ? undefined : "Evidence E1: cite this result as [E1].";
+    };
+    await runner.run({ ...input, annotateTool }, ctxFor().ctx);
+    expect(seen).toEqual([{ sql: "SELECT 1" }]);
+    const next = transcriptText(stream.calls[1]!.context);
+    expect(next).toContain("Evidence E1: cite this result as [E1].");
+    expect(next).toContain("rows: 3");
+  });
+
   it("retries a request with no first token in time, without duplicating output", async () => {
     const { runner, stream } = setup([("hang" as const), say("answer")], { opts: { firstTokenTimeoutMs: 20 } });
     const { ctx, deltas } = ctxFor();
