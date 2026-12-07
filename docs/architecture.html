@@ -5359,7 +5359,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         </g>
         <g data-graph-role="automatic-crossover" style="--step:26">
           <path data-graph-role="automatic-crossover-underlay" d="M 503 484 L 503 600" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="gateway" data-edge-to="triage" data-edge-label="o2_alert event" data-edge-key="26" data-edge-id="a1" data-composition-points="503,484;503,600" data-composition-crossover="halo" data-composition-independent="true" d="M 503 484 L 503 600" class="a-default" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-edge-from="gateway" data-edge-to="triage" data-edge-label="o2_alert · bot post" data-edge-key="26" data-edge-id="a1" data-composition-points="503,484;503,600" data-composition-crossover="halo" data-composition-independent="true" d="M 503 484 L 503 600" class="a-default" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:27">
           <path data-graph-role="automatic-crossover-underlay" d="M 517 600 L 517 515 Q 517 507 525 507 L 795 507 Q 803 507 803 499 L 803 336 Q 803 328 811 328 L 845 328 Q 853 328 853 320 L 853 304" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
@@ -5769,9 +5769,9 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <rect x="898.2" y="217" width="115.6" height="14" rx="3" class="c-mask"/>
           <text x="956" y="227" class="t-edge-default" font-size="8" text-anchor="middle">message · thread files</text>
         </g>
-        <g data-detail="context" data-edge-from="gateway" data-edge-to="triage" data-edge-label="o2_alert event" data-edge-key="26" data-edge-id="a1">
-          <rect x="419.79999999999995" y="535" width="77.2" height="14" rx="3" class="c-mask"/>
-          <text x="458.4" y="545" class="t-edge-default" font-size="8" text-anchor="middle">o2_alert event</text>
+        <g data-detail="context" data-edge-from="gateway" data-edge-to="triage" data-edge-label="o2_alert · bot post" data-edge-key="26" data-edge-id="a1">
+          <rect x="395.79999999999995" y="535" width="101.2" height="14" rx="3" class="c-mask"/>
+          <text x="446.4" y="545" class="t-edge-default" font-size="8" text-anchor="middle">o2_alert · bot post</text>
         </g>
         <g data-detail="context" data-edge-from="triage" data-edge-to="agentrt" data-edge-label="first look · full run" data-edge-key="27" data-edge-id="a2">
           <rect x="604.6" y="487" width="110.8" height="14" rx="3" class="c-mask"/>
@@ -6034,7 +6034,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <li>Routines configuration, checked in full at startup; one CronJob per routine running fire (submit a period, poll to its outcome); a routine&#39;s runs get only its MCP servers</li>
           <li>Routine periods: fire answers 202 and runs the period in the background under an S3 lease (renewed, taken over once expired); run.json per step; pipeline engine runs a routine type&#39;s steps in the sandbox around one classify run</li>
           <li>Outbox: each Slack target as a message then its files in the thread, Confluence page in a month folder with attachments; every step recorded in delivered.json so a retry only does what is left; owner failure notices</li>
-          <li>Alert triage: O2&#39;s o2_alert message metadata starts one triage per firing, its reply in every thread the firing was posted to (claim and threads in Redis), a first look then the full run (structured output), evidence numbered per MCP call with O2 links built from what ran, 👍/👎 ratings and run records under triage/ in S3</li>
+          <li>Alert triage: O2&#39;s o2_alert message metadata (exact) or another bot&#39;s post read from its text starts one triage per firing, its reply in every thread the firing was posted to (claim and threads in Redis), a first look then the full run (structured output), evidence numbered per MCP call with O2 links built from what ran, 👍/👎 ratings and run records under triage/ in S3</li>
         </ul>
       </div>
 

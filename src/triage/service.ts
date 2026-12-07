@@ -9,6 +9,7 @@ import { Ledger, type Evidence } from "./ledger.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, type TriageOutput } from "./output.js";
 import { POSTING, type AlertThread, type Snapshot, type TriageRegistry } from "./registry.js";
 import { renderFailed, renderNoFirstLook, renderPending, renderTriage, utc, type Rendered } from "./render.js";
+import type { AlertMessage } from "./text.js";
 
 /** Metadata of the bot's own triage replies: another event type than O2's, so a reply never starts a triage. */
 export const REPLY_EVENT_TYPE = "neotags_triage";
@@ -70,9 +71,14 @@ export interface PhaseRecord {
  */
 export function recordKey(e: Pick<AlertEvent, "org" | "alertId" | "groupKey" | "firingStartedAt">): string {
   const day = new Date(Math.floor(e.firingStartedAt / 1000)).toISOString().slice(0, 10);
-  const id = e.alertId.replace(/[^A-Za-z0-9_-]/g, "_");
+  const id = (e.alertId || "text").replace(/[^A-Za-z0-9_-]/g, "_");
   return `triage/${day}/${id}-${createHash("sha256").update(firingKey(e)).digest("hex").slice(0, 16)}`;
 }
+
+const TEXT_NOTE =
+  "This alert came without O2's identity (no rule id, no firing start): `alert` is what its message says, and `first_posted_at` is when its first post of this title arrived. If it is an O2 alert, find its rule by name first; if another tool sent it, check what this O2's data can show and say what it can't.";
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms).unref());
 
 const RATING = /^(triage\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9_-]+-[0-9a-f]{16})\|(up|down)$/;
 
@@ -117,16 +123,86 @@ export class TriageService {
 
   /**
    * A Slack `o2_alert` event. The thread joins its firing; the first event of the firing starts the triage, any later
-   * one (another channel's post of the same firing) gets the replies the others have.
+   * one (another channel's post of the same firing) gets the replies the others have. The message is marked exact
+   * either way, so its `message` event is never read as text.
    */
   async onAlert(e: AlertEvent): Promise<void> {
-    const server = this.o.cfg.triage.enabled ? this.serverFor(e) : undefined;
-    if (!server) return;
+    if (!this.o.cfg.triage.enabled) return;
+    await this.o.registry.markExact({ channel: e.channel, ts: e.ts });
+    const server = this.serverFor(e);
+    if (server) await this.start(e, server);
+  }
+
+  /**
+   * A bot's top-level post (triage.textAlerts): unless it carries `o2_alert` metadata, or its metadata event marks it
+   * within `graceSec`, it is triaged from its text. Posts of one title in `windowMin` are one firing.
+   */
+  async onMessage(m: AlertMessage): Promise<void> {
+    const t = this.o.cfg.triage;
+    const x = t.textAlerts;
+    if (!t.enabled || !x.enabled || !t.channels.includes(m.channel) || m.hasO2Metadata) return;
+    if (!x.bots.includes("*") && !x.bots.includes(m.botId)) return;
+    if (m.resolved) return;
+    this.background(this.fromText(m), { channel: m.channel, ts: m.ts });
+  }
+
+  private async fromText(m: AlertMessage): Promise<void> {
+    const x = this.o.cfg.triage.textAlerts;
+    await sleep(x.graceSec * 1000);
+    if (await this.o.registry.isExact(m)) return;
+    const { baseUrl, org } = this.platformOf(m.links);
+    const fp = m.title.toLowerCase();
+    const atUs = Math.round(Number(m.ts) * 1e6);
+    const first = await this.o.registry.firstSeen(`${baseUrl}|${org}|${fp}`, atUs, x.windowMin * 60_000);
+    const e: AlertEvent = {
+      identity: "text",
+      channel: m.channel,
+      ts: m.ts,
+      org,
+      alertId: "",
+      alertName: m.title,
+      groupKey: fp,
+      groupLabels: {},
+      firingStartedAt: first,
+      status: "firing",
+      priority: null,
+      refireCount: 0,
+      baseUrl,
+      edited: false,
+    };
+    const server = this.serverFor(e);
+    if (server) await this.start(e, server, m.text);
+  }
+
+  /**
+   * The platform and org a text alert is queried in: the first link to a listed platform (its `org_identifier`, else
+   * textAlerts.org on that platform or its only org), else textAlerts.baseUrl and org.
+   */
+  private platformOf(links: string[]): { baseUrl: string; org: string } {
+    const { platforms, textAlerts: x } = this.o.cfg.triage;
+    for (const link of links) {
+      const p = platforms.find((q) => link === q.baseUrl || link.startsWith(`${q.baseUrl}/`) || link.startsWith(`${q.baseUrl}?`));
+      if (!p) continue;
+      const orgs = Object.keys(p.orgs);
+      let param: string | null = null;
+      try {
+        param = new URL(link).searchParams.get("org_identifier");
+      } catch {
+        // not a URL after all: the platform still matched
+      }
+      const org = param && Object.hasOwn(p.orgs, param) ? param : p.baseUrl === x.baseUrl && x.org ? x.org : orgs.length === 1 ? orgs[0] : undefined;
+      if (org) return { baseUrl: p.baseUrl, org };
+    }
+    return { baseUrl: x.baseUrl!, org: x.org! };
+  }
+
+  /** Joins the event's thread to its firing; the first thread's caller runs the triage, any other catches up. */
+  private async start(e: AlertEvent, server: string, message?: string): Promise<void> {
     const firing = firingKey(e);
     const thread = { channel: e.channel, ts: e.ts };
     await this.o.registry.join(firing, thread);
     const ctx = { channel: e.channel, ts: e.ts, firing };
-    if (await this.o.registry.claim(firing)) this.background(this.triage(e, firing, server), ctx);
+    if (await this.o.registry.claim(firing)) this.background(this.triage(e, firing, server, message), ctx);
     else {
       this.o.log.info({ ...ctx, alert: e.alertName }, "triage: another thread of a firing under triage");
       this.background(this.catchUp(firing, thread), ctx);
@@ -180,24 +256,18 @@ export class TriageService {
     await this.fanOut(firing, s);
   }
 
-  private async triage(e: AlertEvent, firing: string, server: string): Promise<void> {
+  private async triage(e: AlertEvent, firing: string, server: string, text?: string): Promise<void> {
     const key = recordKey(e);
     await this.show(firing, 1, renderPending());
-    this.o.log.info({ channel: e.channel, ts: e.ts, alert: e.alertName, firing, record: key }, "triage started");
-    const message = await this.o.slack.messageText(e.channel, e.ts).catch(() => undefined);
-    const context: Record<string, unknown> = {
-      alert: {
-        name: e.alertName,
-        id: e.alertId,
-        org: e.org,
-        group_labels: e.groupLabels,
-        priority: e.priority,
-        onset: new Date(Math.floor(e.firingStartedAt / 1000)).toISOString(),
-        o2_base_url: e.baseUrl,
-      },
-      ...(message && { message: message.slice(0, MESSAGE_CHARS) }),
-    };
-    const notes = [...NOTES, `The alert's org is ${e.org}; query it with the ${server}__ tools.`];
+    this.o.log.info({ channel: e.channel, ts: e.ts, alert: e.alertName, identity: e.identity, firing, record: key }, "triage started");
+    const message = text ?? (await this.o.slack.messageText(e.channel, e.ts).catch(() => undefined));
+    const at = (us: number) => new Date(Math.floor(us / 1000)).toISOString();
+    const alert =
+      e.identity === "o2"
+        ? { name: e.alertName, id: e.alertId, org: e.org, group_labels: e.groupLabels, priority: e.priority, onset: at(e.firingStartedAt), o2_base_url: e.baseUrl }
+        : { name: e.alertName, identity: "text", org: e.org, first_posted_at: at(e.firingStartedAt), posted_at: at(Math.round(Number(e.ts) * 1e6)), o2_base_url: e.baseUrl };
+    const context: Record<string, unknown> = { alert, ...(message && { message: message.slice(0, MESSAGE_CHARS) }) };
+    const notes = [...NOTES, ...(e.identity === "text" ? [TEXT_NOTE] : []), `The alert's org is ${e.org}; query it with the ${server}__ tools.`];
     const base = { source: "triage" as const, sessionId: `triage:${key.slice("triage/".length)}`, notes, mcp: { only: [server] } };
     const orgOf = (s: string) => (s === server ? e.org : undefined);
     const started = this.now();
@@ -211,15 +281,16 @@ export class TriageService {
     const full = await this.phase({ ...base, question: FULL, context: { ...context, ...(firstOut && { first_look: firstOut }) }, outputSchema: FULL_SCHEMA }, orgOf);
     if (full) phases.full = full.record;
     const fullOut = full?.record.output;
-    const at = this.now();
+    const done = this.now();
+    const onset = e.identity === "o2" ? `onset ${utc(e.firingStartedAt)}` : `first posted ${utc(e.firingStartedAt)} · identified from the message text`;
     let final: Rendered;
     if (fullOut) {
-      const footer = `${full!.record.toolCalls} queries · ${Math.round(full!.record.durationMs / 1000)} s · onset ${utc(e.firingStartedAt)}`;
-      final = renderTriage({ out: fullOut, ledger: full!.ledger, alert: e, phase: { kind: "full", at }, ratingKey: key, footer });
+      const footer = `${full!.record.toolCalls} queries · ${Math.round(full!.record.durationMs / 1000)} s · ${onset}`;
+      final = renderTriage({ out: fullOut, ledger: full!.ledger, alert: e, phase: { kind: "full", at: done }, ratingKey: key, footer });
     } else if (firstOut) {
       // The first look stays up, said to be all there is; it can still be rated.
-      const footer = `the full triage didn't finish (${full?.record.reason ?? "not started"}): this is the first look`;
-      final = renderTriage({ out: firstOut, ledger: first!.ledger, alert: e, phase: { kind: "full", at }, ratingKey: key, footer });
+      const footer = `the full triage didn't finish (${full?.record.reason ?? "not started"}): this is the first look · ${onset}`;
+      final = renderTriage({ out: firstOut, ledger: first!.ledger, alert: e, phase: { kind: "full", at: done }, ratingKey: key, footer });
     } else {
       final = renderFailed(full?.record.reason ?? first?.record.reason ?? "the runs didn't start");
     }
@@ -301,9 +372,15 @@ export class TriageService {
 
   /** Waits for the triages under way (each ends when its runs do: the RunManager drains them). */
   async drain(timeoutMs: number): Promise<boolean> {
-    if (!this.inflight.size) return true;
-    // ES2024's Promise.withResolvers isn't in this project's lib.
-    const timeout = new Promise<false>((r) => setTimeout(r, timeoutMs, false).unref());
-    return Promise.race([Promise.allSettled([...this.inflight]).then(() => true), timeout]);
+    // A text alert's background wait starts its triage as another background task: wait until none is left.
+    const deadline = Date.now() + timeoutMs;
+    while (this.inflight.size) {
+      const left = deadline - Date.now();
+      if (left <= 0) return false;
+      // ES2024's Promise.withResolvers isn't in this project's lib.
+      const timeout = new Promise<false>((r) => setTimeout(r, left, false).unref());
+      if (!(await Promise.race([Promise.allSettled([...this.inflight]).then(() => true), timeout]))) return false;
+    }
+    return true;
   }
 }

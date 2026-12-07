@@ -22,8 +22,14 @@ const payloadSchema = z.object({
   base_url: z.url(),
 });
 
-/** One O2 alert post or edit, as the bot received it: where the message is and which firing it shows. */
+/**
+ * One alert post or edit, as the bot received it: where the message is and which firing it shows. `identity` says
+ * where that comes from: `o2`, O2's `o2_alert` metadata (exact); `text`, the message text of a post without it
+ * (src/triage/text.ts): then `alertId` is empty, `groupKey` is the normalized title and `firingStartedAt` the time
+ * of the first post of the title in its window.
+ */
 export interface AlertEvent {
+  identity: "o2" | "text";
   channel: string;
   /** The alert message's ts: its thread is where the triage goes. */
   ts: string;
@@ -65,6 +71,7 @@ export function parseAlertEvent(event: unknown): AlertEvent | undefined {
   if (!p.success) return undefined;
   const d = p.data;
   return {
+    identity: "o2",
     channel,
     ts,
     org: d.org,

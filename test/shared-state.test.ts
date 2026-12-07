@@ -231,6 +231,19 @@ describe.runIf(url)("shared state on Redis", () => {
     clients.push(raw);
     expect(await raw.pttl(`${b}:triage:replies:f1`)).toBeGreaterThan(23 * 3600_000);
   });
+
+  it("shares exact marks and a text alert's first post across Pods, and opens a new window after it", async () => {
+    const b = bot();
+    const pod1 = new RedisTriageRegistry(await client(b), quiet);
+    const pod2 = new RedisTriageRegistry(await client(b), quiet);
+    await pod1.markExact({ channel: "C1", ts: "1.1" });
+    expect([await pod2.isExact({ channel: "C1", ts: "1.1" }), await pod2.isExact({ channel: "C1", ts: "1.2" })]).toEqual([true, false]);
+    expect(await pod1.firstSeen("k", 100, 300)).toBe(100);
+    expect(await pod2.firstSeen("k", 200, 300)).toBe(100);
+    // Redis expires the key on its own clock: fake timers can't advance it.
+    await new Promise((r) => setTimeout(r, 400));
+    expect(await pod2.firstSeen("k", 300, 300)).toBe(300);
+  });
 });
 
 describe("shared state without a reachable Redis", () => {

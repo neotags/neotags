@@ -36,11 +36,21 @@ export interface TriageRegistry {
   setReply(firing: string, thread: AlertThread, replyTs: string): Promise<void>;
   publish(firing: string, s: Snapshot): Promise<void>;
   snapshot(firing: string): Promise<Snapshot | undefined>;
+  /** Records that this message carries `o2_alert` metadata: it is triaged by that, never parsed as text. */
+  markExact(thread: AlertThread): Promise<void>;
+  isExact(thread: AlertThread): Promise<boolean>;
+  /**
+   * When a text alert's posts started: `atUs` for the first post of `key` in a window of `windowMs`, the first one's
+   * time for any later post in it. Posts of one window are one firing.
+   */
+  firstSeen(key: string, atUs: number, windowMs: number): Promise<number>;
 }
 
 /** How long a firing's threads, replies and snapshot are kept: longer than a triage, shorter than a re-fire's TTL. */
 export const REGISTRY_TTL_MS = 24 * 3600_000;
 export const POSTING = "posting";
+/** How long an exact mark is kept: past any delay between a message's event and its metadata event. */
+export const EXACT_TTL_MS = 10 * 60_000;
 
 const threadId = (t: AlertThread) => `${t.channel}/${t.ts}`;
 
@@ -54,6 +64,8 @@ interface Entry {
 /** This Pod's registry: one replica, tests, and the fallback while Redis fails. */
 export class MemoryTriageRegistry implements TriageRegistry {
   private firings = new Map<string, Entry>();
+  private exact = new Map<string, number>();
+  private seen = new Map<string, { atUs: number; expires: number }>();
 
   constructor(
     private ttlMs = REGISTRY_TTL_MS,
@@ -106,13 +118,32 @@ export class MemoryTriageRegistry implements TriageRegistry {
   async snapshot(firing: string): Promise<Snapshot | undefined> {
     return this.entry(firing).snapshot;
   }
+
+  async markExact(thread: AlertThread): Promise<void> {
+    this.exact.set(threadId(thread), this.now() + EXACT_TTL_MS);
+  }
+
+  async isExact(thread: AlertThread): Promise<boolean> {
+    const t = this.now();
+    for (const [k, exp] of this.exact) if (exp <= t) this.exact.delete(k);
+    return this.exact.has(threadId(thread));
+  }
+
+  async firstSeen(key: string, atUs: number, windowMs: number): Promise<number> {
+    const t = this.now();
+    for (const [k, s] of this.seen) if (s.expires <= t) this.seen.delete(k);
+    const s = this.seen.get(key);
+    if (s) return s.atUs;
+    this.seen.set(key, { atUs, expires: t + windowMs });
+    return atUs;
+  }
 }
 
 /**
  * The registry on Redis: `triage:claim:<firing>` (SET NX), `triage:threads:<firing>` and `triage:replies:<firing>`
  * (hashes by `<channel>/<ts>`; a reply is claimed with HSETNX), `triage:snapshot:<firing>`, all expiring after
- * REGISTRY_TTL_MS. While Redis fails, this Pod's own registry answers: a firing may then be analysed twice, never
- * not at all.
+ * REGISTRY_TTL_MS; `triage:exact:<channel>/<ts>` (EXACT_TTL_MS) and `triage:seen:<key>` (SET NX, the window). While
+ * Redis fails, this Pod's own registry answers: a firing may then be analysed twice, never not at all.
  */
 export class RedisTriageRegistry implements TriageRegistry {
   private local: MemoryTriageRegistry;
@@ -216,6 +247,37 @@ export class RedisTriageRegistry implements TriageRegistry {
         return v ? (JSON.parse(v) as Snapshot) : undefined;
       },
       () => this.local.snapshot(firing),
+    );
+  }
+
+  markExact(thread: AlertThread): Promise<void> {
+    return this.op(
+      "mark exact",
+      async () => {
+        await this.client.set(`triage:exact:${threadId(thread)}`, "1", "PX", EXACT_TTL_MS);
+      },
+      () => this.local.markExact(thread),
+    );
+  }
+
+  isExact(thread: AlertThread): Promise<boolean> {
+    return this.op(
+      "is exact",
+      async () => (await this.client.exists(`triage:exact:${threadId(thread)}`)) === 1,
+      () => this.local.isExact(thread),
+    );
+  }
+
+  firstSeen(key: string, atUs: number, windowMs: number): Promise<number> {
+    const k = `triage:seen:${key}`;
+    return this.op(
+      "first seen",
+      async () => {
+        if ((await this.client.set(k, String(atUs), "PX", windowMs, "NX")) === "OK") return atUs;
+        const v = Number(await this.client.get(k));
+        return Number.isFinite(v) && v > 0 ? v : atUs;
+      },
+      () => this.local.firstSeen(key, atUs, windowMs),
     );
   }
 }

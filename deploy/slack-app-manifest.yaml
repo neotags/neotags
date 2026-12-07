@@ -30,6 +30,8 @@ settings:
     bot_events:
       - app_mention
       - message.im           # direct messages to the bot
+      - message.channels     # alert triage, triage.textAlerts: other tools' alert posts (public channels)
+      - message.groups       # and in private channels (groups:history)
       - message_metadata_posted    # alert triage: a new O2 alert post (docs/design/006-alert-triage.md)
       - message_metadata_updated   # and its edits (resolved, deleted)
     # Only O2's alert metadata. "*" because the posting app is the one O2 is configured with (often this one);

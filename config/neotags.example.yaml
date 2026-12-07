@@ -125,6 +125,13 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #                                 # URL), each with its orgs: O2 org -> the mcp.servers entry that queries it, e.g.
 #                                 # [{ baseUrl: https://o2.example.com, orgs: { default: o2 } }]. Another platform's
 #                                 # or org's alerts are ignored; a run gets only its org's server
+#   textAlerts:                   # posts without o2_alert metadata (an incoming webhook's, another tool's), read
+#     enabled: false              # from their text (needs the message.channels / message.groups events)
+#     bots: []                    # bot ids (B...) whose top-level posts count, or ["*"] for any bot but this one
+#     baseUrl: https://o2.example.com   # one of platforms: queried when a post links to no listed platform
+#     org: default                # one of that platform's orgs
+#     windowMin: 60               # posts of one title within this are one firing
+#     graceSec: 5                 # wait for a post's metadata event before reading it as text
 #   firstLook: { maxSteps: 6, wallClockSec: 150 }   # the short run posted first; the full run then replaces it
 #                                 # run records and 👍/👎 ratings: artifacts.s3 under triage/ (else only logged)
 # routines:                       # by name (lowercase, digits, dashes; at most 52): the CronJob's name. Each one is

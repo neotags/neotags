@@ -5,6 +5,7 @@ import { authorize } from "../guardrails/policy.js";
 import type { Router } from "../router/index.js";
 import { createSlackReader, type SlackReader, type SlackWebApi } from "../tools/slack.js";
 import { parseAlertEvent, type AlertEvent } from "../triage/event.js";
+import { parseAlertMessage, type AlertMessage } from "../triage/text.js";
 import type { Notifier, ReplyTarget, Task } from "../task.js";
 import { Dedupe, type EventDedupe } from "./dedupe.js";
 import { isDmMessage, type MaybeDm } from "./dm.js";
@@ -23,6 +24,7 @@ export interface SlackDeps {
 /** Alert triage's entry points (src/triage/service.ts); read on each event, since triage starts after the gateway. */
 export interface TriageHooks {
   onAlert(e: AlertEvent): Promise<void>;
+  onMessage(m: AlertMessage): Promise<void>;
   onRate(value: string, user: string, where: { channel: string; messageTs?: string }): Promise<string | undefined>;
 }
 
@@ -182,11 +184,20 @@ export function createSlack(
     });
   });
 
-  // 1:1 messages to the app's Messages tab arrive as `message.im` (no @mention). Channel/group traffic
-  // stays mention-only.
+  // 1:1 messages to the app's Messages tab arrive as `message.im` (no @mention) and become tasks. Channel and group
+  // messages (message.channels / .groups) never do: alert triage reads other bots' top-level posts (triage.textAlerts);
+  // Bolt drops this app's own.
   app.event("message", async ({ event, body, context }) => {
     const e = event as unknown as MaybeDm;
-    if (!isDmMessage(e)) return;
+    if (!isDmMessage(e)) {
+      const hooks = triage();
+      const alert = hooks ? parseAlertMessage(event) : undefined;
+      if (!hooks || !alert) return;
+      const eventId = (body as { event_id?: string }).event_id ?? `message:${alert.channel}:${alert.ts}`;
+      if (await dedupe.isDuplicate(eventId)) return;
+      await safely("triage", () => hooks.onMessage(alert), { eventId });
+      return;
+    }
     const eventId = (body as { event_id?: string }).event_id ?? `${e.channel}:${e.ts}`;
     if (await dedupe.isDuplicate(eventId)) return;
 
