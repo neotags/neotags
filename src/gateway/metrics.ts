@@ -4,10 +4,10 @@ import type { Slots } from "../sandbox/slots.js";
 // GET /metrics on the in-cluster port, in the Prometheus text format. Only counts under fixed labels: no session,
 // user or question ever becomes a label.
 
-export type SharedStateOp = "dedupe" | "session_lock";
+export type SharedStateOp = "dedupe" | "session_lock" | "triage";
 
 /** Shared-state (Redis) errors this process fell back on, by operation; the shared-state client counts them. */
-export const sharedStateErrors: Record<SharedStateOp, number> = { dedupe: 0, session_lock: 0 };
+export const sharedStateErrors: Record<SharedStateOp, number> = { dedupe: 0, session_lock: 0, triage: 0 };
 
 export interface MetricsOptions {
   /** The `agent` pool: runs holding one of agent.concurrency.total. */

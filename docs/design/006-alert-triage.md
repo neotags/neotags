@@ -291,10 +291,16 @@ Each step ships behind `triage.enabled` and `triage.channels`, first on staging.
 What step 1 implements, and where it differs from §2 to §7:
 
 - **Entry** (`src/triage/event.ts`, `src/gateway/slack.ts`): the two metadata events, parsed with a strict schema
-  (payload `v: 1`); a malformed payload or another event type is dropped. Only a firing's first post
-  (`status: firing`, not an edit, `refire_count: 0`) in `triage.channels`, from `triage.o2BaseUrl` and an org in
-  `triage.orgs`, starts a triage, deduped on the firing key for 24 hours (Redis when configured). Resolved and
-  other edits are ignored for now.
+  (payload `v: 1`); a malformed payload or another event type is dropped. Only a firing's posts (`status: firing`,
+  not an edit, `refire_count: 0`) in `triage.channels`, from `triage.o2BaseUrl` and an org in `triage.orgs`, count.
+  Resolved and other edits are ignored for now.
+- **One triage per firing, every thread** (`src/triage/registry.ts`): an alert with several Slack destinations
+  posts the same firing to several channels. Each post's thread joins the firing; the first event claims it, and
+  that Pod runs the triage once and posts or updates the reply in every thread that has joined. A thread whose
+  event reaches another Pod, or arrives later, posts the current state itself and keeps its reply up to date until
+  the final one. The registry (threads, replies, the latest rendered state, the claim) is in Redis when configured,
+  else in the Pod, for 24 hours; while Redis fails a Pod falls back to its own, so a firing may be triaged twice,
+  never not at all.
 - **First look**: a short agent run (`triage.firstLook`, default 6 steps and 150 s) with the triage packs and
   tools, not phase 0's fixed queries plus a tool-less call. The skill already does phase 0's checks first, and a
   deterministic facts pack is what step 2's fingerprint needs; it comes with step 2.
@@ -311,10 +317,12 @@ What step 1 implements, and where it differs from §2 to §7:
 - **Reply** (`src/triage/render.ts`): posted at once ("looking into this alert"), replaced by the first look, then
   by the full triage with "updated HH:MM UTC · first look kept / revised / overturned". If the full run gives no
   result, the first look stays, marked as all there is; if neither does, the reply says to triage by hand.
-- **Ratings**: 👍/👎 buttons on the final reply (action `triage.rate.up|down`, value `<record key>|up|down`), stored
-  as `feedback/<epoch ms>-<user>.json` next to the run record and logged. Reasons, the comment modal and reactions
-  are later.
-- **Run record**: `triage/<YYYY-MM-DD>/<channel>-<ts>/run.json` in `artifacts.s3`: the alert event, the reply ts,
-  the skill packs' versions, each run's id, trace id, state, timing, output and evidence (output capped at 4000
-  characters). Without a bucket, records and ratings are only logged. A bucket policy that allows only `jobs/`
-  must allow `triage/` too.
+- **Ratings**: 👍/👎 buttons on the final reply (action `triage.rate.up|down`, value `<record key>|up|down`), the
+  same in every thread of the firing. Each click is stored as `feedback/<epoch ms>-<user>.json` next to the run
+  record, with the channel and message it came from, and logged. Reasons, the comment modal and reactions are
+  later.
+- **Run record**: `triage/<YYYY-MM-DD>/<alert id>-<hash>/run.json` in `artifacts.s3` (the firing's start day and a
+  hash of the firing key, so every Pod and thread names the same record): the alert event, the threads and their
+  replies, the skill packs' versions, each run's id, trace id, state, timing, output and evidence (output capped
+  at 4000 characters). Without a bucket, records and ratings are only logged. A bucket policy that allows only
+  `jobs/` must allow `triage/` too.

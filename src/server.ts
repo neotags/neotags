@@ -24,8 +24,8 @@ import { allSkills, selectSkills } from "./skills/registry.js";
 import { startTelemetry } from "./telemetry/index.js";
 import { setAgentVersions } from "./telemetry/spans.js";
 import { createRedis, RedisDedupe, RedisSessionLock } from "./state/redis.js";
-import { Dedupe } from "./gateway/dedupe.js";
 import { TriageService } from "./triage/service.js";
+import { MemoryTriageRegistry, RedisTriageRegistry } from "./triage/registry.js";
 import { triageSlack, type TriageWebApi } from "./triage/slack.js";
 import { HttpOnyxClient, type OnyxClient } from "./tools/onyx.js";
 
@@ -33,8 +33,6 @@ import { HttpOnyxClient, type OnyxClient } from "./tools/onyx.js";
 const DRAIN_TIMEOUT_MS = 20_000;
 // What is left of the grace period after the drain, for exporting the last traces.
 const TRACE_FLUSH_TIMEOUT_MS = 5_000;
-// A firing is triaged once; O2 posts it once, so this only has to outlast Slack's redeliveries and a Pod restart.
-const TRIAGE_DEDUPE_MS = 24 * 3600_000;
 
 const cfg = loadConfig();
 const log = pino({ level: cfg.logLevel });
@@ -239,7 +237,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled) {
         cfg,
         runs,
         slack: triageSlack(slackGateway.app.client as unknown as TriageWebApi),
-        dedupe: redis ? new RedisDedupe(redis, pod, log, TRIAGE_DEDUPE_MS) : new Dedupe(TRIAGE_DEDUPE_MS),
+        registry: redis ? new RedisTriageRegistry(redis, log) : new MemoryTriageRegistry(),
         ...(bucket && { store: new S3ArtifactStore({ bucket }) }),
         ...(versions.triage && { version: versions.triage }),
         log,

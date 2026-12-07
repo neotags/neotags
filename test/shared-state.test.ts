@@ -6,6 +6,7 @@ import { sharedStateErrors } from "../src/gateway/metrics.js";
 import { RunManager, type RunHandle, type RunManagerOptions, type SessionLock } from "../src/runs/manager.js";
 import type { AgentRunner, RunContext, RunInput, RunOutcome } from "../src/runs/types.js";
 import { createRedis, RedisDedupe, RedisSessionLock, SESSION_LOCK_RENEW_MS, SESSION_LOCK_TTL_MS } from "../src/state/redis.js";
+import { RedisTriageRegistry } from "../src/triage/registry.js";
 
 // Against a real Redis or Valkey: NEOTAGS_TEST_REDIS_URL (CI runs one as a service), e.g.
 // docker run --rm -p 127.0.0.1:6379:6379 valkey/valkey:8.1-alpine; NEOTAGS_TEST_REDIS_URL=redis://127.0.0.1:6379
@@ -208,6 +209,28 @@ describe.runIf(url)("shared state on Redis", () => {
     await lock.release("s1", "r1");
     expect(await raw.get(`${b}:session:s1`)).toBe("r2");
   });
+
+  it("lets one Pod triage a firing and one post each thread's reply; every Pod sees the threads and the snapshot", async () => {
+    const b = bot();
+    const pod1 = new RedisTriageRegistry(await client(b), quiet);
+    const pod2 = new RedisTriageRegistry(await client(b), quiet);
+    const c1 = { channel: "C1", ts: "1.1" };
+    const c2 = { channel: "C2", ts: "2.2" };
+    await pod1.join("f1", c1);
+    await pod2.join("f1", c2);
+    await pod2.join("f1", c2);
+    expect([await pod1.claim("f1"), await pod2.claim("f1")]).toEqual([true, false]);
+    expect([await pod2.claimReply("f1", c1), await pod1.claimReply("f1", c1)]).toEqual([true, false]);
+    await pod2.setReply("f1", c1, "1.5");
+    const threads = await pod1.threads("f1");
+    expect(threads.sort((x, y) => x.channel.localeCompare(y.channel))).toEqual([{ ...c1, reply: "1.5" }, c2]);
+    await pod1.publish("f1", { seq: 2, rendered: { text: "t", blocks: [] } });
+    expect(await pod2.snapshot("f1")).toEqual({ seq: 2, rendered: { text: "t", blocks: [] } });
+    expect(await pod2.snapshot("f2")).toBeUndefined();
+    const raw = new Redis(url!);
+    clients.push(raw);
+    expect(await raw.pttl(`${b}:triage:replies:f1`)).toBeGreaterThan(23 * 3600_000);
+  });
 });
 
 describe("shared state without a reachable Redis", () => {
@@ -242,6 +265,15 @@ describe("shared state without a reachable Redis", () => {
     expect((await r2.result).state).toBe("done");
     // Two acquires and their releases.
     expect(sharedStateErrors.session_lock - before).toBe(4);
+  });
+
+  it("triages on this Pod alone, and counts it", async () => {
+    const before = sharedStateErrors.triage;
+    const r = new RedisTriageRegistry(down(), quiet);
+    await r.join("f1", { channel: "C1", ts: "1.1" });
+    expect([await r.claim("f1"), await r.claim("f1")]).toEqual([true, false]);
+    expect(await r.threads("f1")).toEqual([{ channel: "C1", ts: "1.1" }]);
+    expect(sharedStateErrors.triage - before).toBe(4);
   });
 });
 
