@@ -401,7 +401,8 @@ export class TriageService {
       if (shown) {
         end.outcome = fullOut ? "triaged" : "first_look_only";
         end.answer = JSON.stringify(shown);
-        end.result = { verdict: shown.verdict, confidence: shown.confidence, urgency: shown.urgency, ...(shown.revision && { revision: shown.revision }) };
+        // `revision` is the full run's verdict on the first look; a first look shown alone has none, whatever it wrote.
+        end.result = { verdict: shown.verdict, confidence: shown.confidence, urgency: shown.urgency, ...(fullOut?.revision && { revision: fullOut.revision }) };
       }
       await this.show(firing, 3, final);
       triageEvent(span, "reply.final", { "neotags.triage.outcome": end.outcome });

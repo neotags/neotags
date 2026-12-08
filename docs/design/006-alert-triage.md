@@ -327,6 +327,10 @@ What step 1 implements, and where it differs from §2 to §7:
   the first look to check. Scouts and the reviewer are step 3.
 - **Runs**: source `triage` (`agent.entries.triage`), in the shared `agent.concurrency` pool, rate limited per
   session; only the alert's org's MCP server (`mcp.only`); results through `submit_output` (`src/triage/output.ts`).
+  The schema rejects only what code relies on (required fields, enums, evidence ids), never a length or a count:
+  the model can't count characters, and two runs were lost to fields a few characters over a cap. The reply shows
+  each field up to its own length (`SHOWN_CHARS`) and the first 5 evidence lines and 4 actions; the record and the
+  trace keep the output whole.
 - **Evidence** (`src/triage/ledger.ts`): `RunInput.annotateTool` lets the entry put a line before a tool result
   the model reads (pi's `afterToolCall`); triage numbers each MCP result that ran (`Evidence E3: cite this result
   as [E3]`) and records its executed arguments and output. The output cites ids; an id the run never had is shown
@@ -349,6 +353,6 @@ What step 1 implements, and where it differs from §2 to §7:
   `telemetry.captureContent` the root also has the alert context the runs got and the answer shown.
 - **Run record**: `triage/<YYYY-MM-DD>/<alert id>-<hash>/run.json` in `artifacts.s3` (the firing's start day and a
   hash of the firing key, so every Pod and thread names the same record): the alert event, the threads and their
-  replies, the skill packs' versions, the triage's trace id, each run's id, trace id, state, timing, output and
-  evidence (output capped at 4000 characters). Without a bucket, records and ratings are only logged. A bucket
-  policy that allows only `jobs/` must allow `triage/` too.
+  replies, the skill packs' versions, the triage's trace id, each run's id, trace id, state, timing, its whole
+  output and its evidence (each evidence entry's tool output capped at 4000 characters). Without a bucket, records
+  and ratings are only logged. A bucket policy that allows only `jobs/` must allow `triage/` too.
