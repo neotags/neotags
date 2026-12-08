@@ -81,9 +81,10 @@ export function renderPending(): Rendered {
 
 /**
  * The triage reply: a status line, the verdict, the cause, evidence lines with links built from the ledger, next
- * actions, and the rating buttons. `ratingKey` is the run record's key the ratings are stored under.
+ * actions, and the rating buttons. `ratingKey` is the run record's key the ratings are stored under; `ratingTrace`,
+ * the triage's traceparent, puts each rating in the triage's trace.
  */
-export function renderTriage(o: { out: TriageOutput; ledger: Ledger; alert: AlertEvent; phase: Phase; ratingKey?: string; footer?: string }): Rendered {
+export function renderTriage(o: { out: TriageOutput; ledger: Ledger; alert: AlertEvent; phase: Phase; ratingKey?: string; ratingTrace?: string; footer?: string }): Rendered {
   const { out, ledger, alert, phase } = o;
   const verdict = `*${VERDICT[out.verdict]}* (confidence ${out.confidence}) · ${URGENCY[out.urgency]} · ${esc(out.state)}`;
   const blocks: unknown[] = [context(status(phase, out)), section(`${verdict}\n${esc(out.reason)}${out.duplicate_of ? `\nDuplicate of: ${esc(out.duplicate_of)}` : ""}`)];
@@ -96,11 +97,12 @@ export function renderTriage(o: { out: TriageOutput; ledger: Ledger; alert: Aler
   if (out.not_checked) blocks.push(section(`*Not checked*: ${esc(out.not_checked)}`));
   if (o.footer) blocks.push(context(o.footer));
   if (o.ratingKey && phase.kind === "full") {
+    const value = (r: "up" | "down") => `${o.ratingKey}|${r}${o.ratingTrace ? `|${o.ratingTrace}` : ""}`;
     blocks.push({
       type: "actions",
       elements: [
-        { type: "button", action_id: `${RATE_ACTION}.up`, text: { type: "plain_text", text: "👍 Helpful" }, value: `${o.ratingKey}|up` },
-        { type: "button", action_id: `${RATE_ACTION}.down`, text: { type: "plain_text", text: "👎 Not helpful" }, value: `${o.ratingKey}|down` },
+        { type: "button", action_id: `${RATE_ACTION}.up`, text: { type: "plain_text", text: "👍 Helpful" }, value: value("up") },
+        { type: "button", action_id: `${RATE_ACTION}.down`, text: { type: "plain_text", text: "👎 Not helpful" }, value: value("down") },
       ],
     });
   }

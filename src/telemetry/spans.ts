@@ -260,8 +260,22 @@ export function endChatSpan(span: Span, outcome: ChatOutcome) {
   }, undefined);
 }
 
-/** `text` defaults to the reply's text parts and tool calls (messageText). */
+/** `text` replaces the reply's own text and tool calls in `content` (messageText). */
 type ChatOutcome = { msg: AssistantMessage; text?: string; captureContent: boolean } | { error: string };
+
+/**
+ * The reply as GenAI `parts`: reasoning (pi-ai `thinking`), text and tool calls, in order and redacted, so an eval
+ * sees each thinking round, not only what was said. `content` stays the plain text the trace views show.
+ */
+function replyParts(msg: AssistantMessage): Record<string, unknown>[] {
+  const parts: Record<string, unknown>[] = [];
+  for (const c of msg.content as { type: string; text?: string; thinking?: string | null; id?: string; name?: string; arguments?: unknown }[]) {
+    if (c.type === "thinking" && c.thinking) parts.push({ type: "reasoning", content: recorded(c.thinking) });
+    else if (c.type === "text" && c.text) parts.push({ type: "text", content: recorded(c.text) });
+    else if (c.type === "toolCall") parts.push({ type: "tool_call", id: c.id, name: c.name, arguments: recorded(JSON.stringify(c.arguments ?? null)) });
+  }
+  return parts;
+}
 
 function closeChatSpan(span: Span, outcome: ChatOutcome) {
   if ("error" in outcome) return fail(span, outcome.error);
@@ -281,7 +295,7 @@ function closeChatSpan(span: Span, outcome: ChatOutcome) {
   if (outcome.captureContent) {
     span.setAttribute(
       "gen_ai.output.messages",
-      messagesAttr([{ role: "assistant", content: recorded(outcome.text ?? messageText(msg)), finish_reason: finish }]),
+      JSON.stringify([{ role: "assistant", content: recorded(outcome.text ?? messageText(msg)), parts: replyParts(msg), finish_reason: finish }]),
     );
   }
   if (msg.stopReason === "error" || msg.stopReason === "aborted") fail(span, msg.errorMessage ?? `LLM stopped: ${msg.stopReason}`);
@@ -310,6 +324,8 @@ export interface AgentRunSpan {
   traceparent?: string;
   /** O2 entry: whose identity the run queries O2 with (`neotags.o2.auth`). Never the credential itself. */
   o2Auth?: "user" | "service";
+  /** Which pass of a multi-run task this is (triage: first_look, full): `neotags.run.phase`. */
+  phase?: string;
   /** Job runs: the routine and period (`neotags.routine.*`). */
   routine?: { name: string; period: string };
 }
@@ -355,6 +371,7 @@ export function startRunSpan(run: AgentRunSpan): Span {
           ...(run.user && { "user.id": run.user }),
           ...(run.queuedMs !== undefined && { "neotags.run.queued_ms": run.queuedMs }),
           ...(run.o2Auth && { "neotags.o2.auth": run.o2Auth }),
+          ...(run.phase && { "neotags.run.phase": run.phase }),
           ...(run.routine && { "neotags.routine.name": run.routine.name, "neotags.routine.period": run.routine.period }),
         },
       },
@@ -598,5 +615,121 @@ export function endDeliverySpan(span: Span, o: { ok: boolean; steps: string[]; d
     } finally {
       span.end();
     }
+  }, undefined);
+}
+
+export interface TriageSpan {
+  /** The run record's key (`triage/<day>/<id>-<hash>`) and the firing it is the triage of. */
+  record: string;
+  firing: string;
+  sessionId: string;
+  alert: { name: string; id: string; org: string; status: string; priority: number | null; identity: string; baseUrl: string };
+  /** A person asked for it (`@bot triage`). */
+  requested: boolean;
+  channel: string;
+}
+
+const triageAttrs = (t: Pick<TriageSpan, "record" | "sessionId">): Attributes => ({
+  ...agentAttrs("triage"),
+  "gen_ai.conversation.id": t.sessionId,
+  "session.id": t.sessionId,
+  "neotags.triage.record": t.record,
+});
+
+/**
+ * The root span of one alert triage, `triage`: its own trace, the parent of its runs' `invoke_agent triage` (first
+ * look, then full, told apart by `neotags.run.phase`) and of its ratings' `triage.rate`, so one trace holds all an
+ * eval needs of a triage: the alert, both runs' thinking and tool calls, the verdict and how people rated it.
+ */
+export function startTriageSpan(t: TriageSpan): Span {
+  return guarded(
+    () =>
+      tracer.startSpan(
+        "triage",
+        {
+          attributes: {
+            ...triageAttrs(t),
+            "neotags.triage.firing": t.firing,
+            "neotags.triage.identity": t.alert.identity,
+            "neotags.triage.requested": t.requested,
+            "neotags.alert.name": t.alert.name,
+            ...(t.alert.id && { "neotags.alert.id": t.alert.id }),
+            "neotags.alert.org": t.alert.org,
+            "neotags.alert.status": t.alert.status,
+            ...(t.alert.priority !== null && { "neotags.alert.priority": t.alert.priority }),
+            "neotags.o2.base_url": t.alert.baseUrl,
+            "neotags.slack.channel": t.channel,
+          },
+        },
+        ROOT_CONTEXT,
+      ),
+    NOOP_SPAN,
+  );
+}
+
+/** A step of the triage the reply shows (`reply.pending`, `reply.first_look`, `reply.final`), as a span event. */
+export function triageEvent(span: Span, name: string, attributes: Attributes = {}): void {
+  guarded(() => span.addEvent(name, attributes), undefined);
+}
+
+export interface TriageSpanOutcome {
+  /** triaged (the full run's answer), first_look_only, failed (neither run answered). */
+  outcome: "triaged" | "first_look_only" | "failed";
+  /** Each run's state, by phase (first_look, full); a phase that never started is absent. */
+  phases: Record<string, string>;
+  threads: number;
+  result?: { verdict: string; confidence: string; urgency: string; revision?: string };
+  reason?: string;
+  /** The triage itself threw (Slack, the registry): an error span whatever the runs answered. */
+  error?: string;
+  /** The context both runs got and the answer shown, as JSON; recorded only with captureContent. */
+  input: string;
+  answer?: string;
+  captureContent: boolean;
+}
+
+export function endTriageSpan(span: Span, o: TriageSpanOutcome): void {
+  guarded(() => {
+    try {
+      span.setAttributes({
+        "neotags.triage.outcome": o.outcome,
+        "neotags.triage.threads": o.threads,
+        ...Object.fromEntries(Object.entries(o.phases).map(([phase, state]) => [`neotags.triage.${phase}.state`, state])),
+        ...(o.result && {
+          "neotags.triage.verdict": o.result.verdict,
+          "neotags.triage.confidence": o.result.confidence,
+          "neotags.triage.urgency": o.result.urgency,
+          ...(o.result.revision && { "neotags.triage.revision": o.result.revision }),
+        }),
+      });
+      if (o.captureContent) {
+        span.setAttribute("gen_ai.input.messages", messagesAttr([{ role: "user", content: recorded(o.input) }]));
+        if (o.answer) span.setAttribute("gen_ai.output.messages", messagesAttr([{ role: "assistant", content: recorded(o.answer) }]));
+      }
+      if (o.error) fail(span, o.error, "error");
+      else if (o.outcome === "failed") fail(span, o.reason ?? "triage failed", "triage_failed");
+    } finally {
+      span.end();
+    }
+  }, undefined);
+}
+
+/**
+ * A rating click, `triage.rate`: a child of the triage's root span when the button carries its `traceparent` (an
+ * unsampled one becomes a link), else a root of its own; the record key ties it to the triage either way.
+ */
+export function recordTriageRating(r: { record: string; sessionId: string; rating: string; user: string; channel: string; traceparent?: string }): void {
+  guarded(() => {
+    const caller = callerContext(r.traceparent);
+    tracer
+      .startSpan(
+        "triage.rate",
+        {
+          ...(caller.link && { links: [{ context: caller.link }] }),
+          attributes: { ...triageAttrs(r), "neotags.triage.rating": r.rating, "user.id": r.user, "neotags.slack.channel": r.channel },
+        },
+        caller.parent ?? ROOT_CONTEXT,
+      )
+      .end();
   }, undefined);
 }

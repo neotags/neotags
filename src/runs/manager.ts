@@ -363,6 +363,7 @@ export class RunManager {
       sessionId: input.sessionId,
       ...(input.user && { user: input.user }),
       ...(input.traceparent && { traceparent: input.traceparent }),
+      ...(input.phase && { phase: input.phase }),
       ...(input.source === "o2" && { o2Auth: input.mcp?.asUser ? ("user" as const) : ("service" as const) }),
       ...(input.routine && { routine: input.routine }),
       queuedMs: run.startedAt - run.enqueuedAt,

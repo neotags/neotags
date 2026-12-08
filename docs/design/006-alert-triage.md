@@ -320,7 +320,7 @@ What step 1 implements, and where it differs from §2 to §7:
   the final one. The registry (threads, replies, the latest rendered state, the claim) is in Redis when configured,
   else in the Pod, for 24 hours; while Redis fails a Pod falls back to its own, so a firing may be triaged twice,
   never not at all.
-- **First look**: a short agent run (`triage.firstLook`, default 6 steps and 150 s) with the triage packs and
+- **First look**: a short agent run (`triage.firstLook`, default 10 steps and 150 s) with the triage packs and
   tools, not phase 0's fixed queries plus a tool-less call. The skill already does phase 0's checks first, and a
   deterministic facts pack is what step 2's fingerprint needs; it comes with step 2.
 - **Full triage**: one run of the same packs with the default budget (`agent.wallClockSec.triage`, 600 s), given
@@ -336,12 +336,19 @@ What step 1 implements, and where it differs from §2 to §7:
 - **Reply** (`src/triage/render.ts`): posted at once ("looking into this alert"), replaced by the first look, then
   by the full triage with "updated HH:MM UTC · first look kept / revised / overturned". If the full run gives no
   result, the first look stays, marked as all there is; if neither does, the reply says to triage by hand.
-- **Ratings**: 👍/👎 buttons on the final reply (action `triage.rate.up|down`, value `<record key>|up|down`), the
-  same in every thread of the firing. Each click is stored as `feedback/<epoch ms>-<user>.json` next to the run
-  record, with the channel and message it came from, and logged. Reasons, the comment modal and reactions are
-  later.
+- **Ratings**: 👍/👎 buttons on the final reply (action `triage.rate.up|down`, value `<record key>|up|down`, then
+  the triage's traceparent), the same in every thread of the firing. Each click is stored as
+  `feedback/<epoch ms>-<user>.json` next to the run record, with the channel and message it came from, logged, and
+  traced as a `triage.rate` span in the triage's trace. Reasons, the comment modal and reactions are later.
+- **Traces**: one trace per triage, for evals. Its root span `triage` carries the record key, the firing, the
+  alert (name, id, org, status, priority, identity), whether it was requested, and at the end each run's state,
+  the verdict, confidence, urgency and revision, the outcome and the thread count; events mark each reply shown.
+  Under it are both runs' `invoke_agent triage` (`neotags.run.phase` `first_look` or `full`), each with its
+  `chat` spans (one per model round, its reasoning as a `reasoning` part of `gen_ai.output.messages`) and
+  `execute_tool` spans (arguments, results, the evidence id line), and the ratings' `triage.rate`. With
+  `telemetry.captureContent` the root also has the alert context the runs got and the answer shown.
 - **Run record**: `triage/<YYYY-MM-DD>/<alert id>-<hash>/run.json` in `artifacts.s3` (the firing's start day and a
   hash of the firing key, so every Pod and thread names the same record): the alert event, the threads and their
-  replies, the skill packs' versions, each run's id, trace id, state, timing, output and evidence (output capped
-  at 4000 characters). Without a bucket, records and ratings are only logged. A bucket policy that allows only
-  `jobs/` must allow `triage/` too.
+  replies, the skill packs' versions, the triage's trace id, each run's id, trace id, state, timing, output and
+  evidence (output capped at 4000 characters). Without a bucket, records and ratings are only logged. A bucket
+  policy that allows only `jobs/` must allow `triage/` too.
