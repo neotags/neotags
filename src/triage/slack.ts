@@ -6,19 +6,27 @@ export interface TriageWebApi {
   chat: {
     postMessage(a: { channel: string; thread_ts: string; text: string; blocks: unknown[]; metadata: unknown; unfurl_links: false }): Promise<{ ts?: string }>;
     update(a: { channel: string; ts: string; text: string; blocks: unknown[] }): Promise<unknown>;
+    postEphemeral(a: { channel: string; user: string; thread_ts: string; text: string }): Promise<unknown>;
   };
   conversations: {
-    history(a: { channel: string; latest: string; oldest: string; inclusive: true; limit: 1 }): Promise<{ messages?: SlackMessageLike[] }>;
+    history(a: { channel: string; latest: string; oldest: string; inclusive: true; limit: 1; include_all_metadata: true }): Promise<{ messages?: SlackMessageLike[] }>;
   };
 }
 
 interface TextObj {
   text?: string;
 }
-interface SlackMessageLike {
+/** A message as the Web API returns it: what triage reads of it. */
+export interface SlackMessageLike {
+  ts?: string;
+  bot_id?: string;
+  subtype?: string;
+  thread_ts?: string;
   text?: string;
   blocks?: { type?: string; text?: TextObj; fields?: TextObj[]; elements?: TextObj[] }[];
   attachments?: { title?: string; text?: string; fallback?: string; fields?: { title?: string; value?: string }[]; blocks?: SlackMessageLike["blocks"] }[];
+  /** With include_all_metadata, the whole `metadata` (event type and payload). */
+  metadata?: { event_type?: string; event_payload?: unknown };
 }
 
 /** Text of a message as people read it: its blocks (O2's Block Kit posts), or else its text and attachments. */
@@ -44,10 +52,12 @@ export function triageSlack(api: TriageWebApi): TriageSlack {
     async update(channel: string, ts: string, m: Rendered) {
       await api.chat.update({ channel, ts, text: m.text, blocks: m.blocks });
     },
-    async messageText(channel: string, ts: string) {
-      const r = await api.conversations.history({ channel, latest: ts, oldest: ts, inclusive: true, limit: 1 });
-      const m = r.messages?.[0];
-      return m ? messageText(m) : undefined;
+    async message(channel: string, ts: string) {
+      const r = await api.conversations.history({ channel, latest: ts, oldest: ts, inclusive: true, limit: 1, include_all_metadata: true });
+      return r.messages?.[0];
+    },
+    async notice(channel: string, threadTs: string, user: string, text: string) {
+      await api.chat.postEphemeral({ channel, user, thread_ts: threadTs, text });
     },
   };
 }

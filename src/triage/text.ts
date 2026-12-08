@@ -63,7 +63,7 @@ export function parseAlertMessage(event: unknown): AlertMessage | undefined {
   if (e.type !== "message" || (e.subtype !== undefined && e.subtype !== "bot_message")) return undefined;
   if (typeof e.channel !== "string" || typeof e.ts !== "string" || typeof e.bot_id !== "string") return undefined;
   if (e.channel_type === "im" || (e.thread_ts !== undefined && e.thread_ts !== e.ts)) return undefined;
-  const text = messageText(e);
+  const text = messageText({ text: e.text, blocks: e.blocks, attachments: e.attachments });
   const first = e.attachments?.[0];
   const rawTitle = first?.title || first?.pretext || text.split("\n").find((l) => l.trim()) || "";
   const title = cleanTitle(rawTitle);

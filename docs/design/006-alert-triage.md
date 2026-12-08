@@ -305,6 +305,14 @@ What step 1 implements, and where it differs from §2 to §7:
   (`RESOLVED`, `[ok]`, `已恢复`, a resolved status line) are skipped. The run gets the message and a note that the
   rule id and onset are unknown; the reply's footer says "identified from the message text". The run record is
   `triage/<day>/text-<hash>/`.
+- **On request** (`TriageService.onCommand`, `src/gateway/slack.ts`): `@bot triage` (also `triage this`, `triage
+  it`, each with `again`; nothing longer, so a question about an alert stays a question) in a thread of a triage
+  channel, from a user the Slack allowlists admit. The bot reads the thread's first message with
+  `include_all_metadata`: its `o2_alert` metadata gives the exact firing, else it is read as a text alert. The
+  firing is triaged whatever its state (resolved, repeated, posted before the bot listened), and the run is told
+  it was asked for and, when it is over, how it ended. A firing triaged already only gets an ephemeral pointer to
+  that reply; `again` runs a new triage under its own record key and posts a new reply. Answers that start nothing
+  (not an alert thread, another platform's alert) are ephemeral too.
 - **One triage per firing, every thread** (`src/triage/registry.ts`): an alert with several Slack destinations
   posts the same firing to several channels. Each post's thread joins the firing; the first event claims it, and
   that Pod runs the triage once and posts or updates the reply in every thread that has joined. A thread whose
