@@ -219,7 +219,11 @@ export class TriageService {
     if (!t.enabled || !t.channels.includes(c.channel)) return;
     const say = (text: string) =>
       this.o.slack.notice(c.channel, c.threadTs, c.user, text).catch((err: unknown) => this.o.log.warn({ err, channel: c.channel }, "triage: notice not posted"));
-    const raw = await this.o.slack.message(c.channel, c.threadTs);
+    // Slack refuses the read for a rate limit, a channel the bot left, a private channel without groups:history.
+    const raw = await this.o.slack.message(c.channel, c.threadTs).catch((err: unknown) => {
+      this.o.log.warn({ err, channel: c.channel, ts: c.threadTs }, "triage: alert message not read");
+      return undefined;
+    });
     if (!raw) return say("I couldn't read this thread's first message.");
     let e = parseAlertEvent({ type: "message_metadata_posted", channel_id: c.channel, message_ts: c.threadTs, metadata: raw.metadata });
     if (!e) {
