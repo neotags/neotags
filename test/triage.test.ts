@@ -9,9 +9,10 @@ import type { RunHandle, SubmitResult } from "../src/runs/manager.js";
 import type { RunInput, RunObserver, RunResult } from "../src/runs/types.js";
 import { parseAlertEvent, type AlertEvent } from "../src/triage/event.js";
 import { Ledger, logsLink } from "../src/triage/ledger.js";
+import { evidenceUrl, metricsLink, o2Shortener } from "../src/triage/links.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, SHOWN_ACTIONS, SHOWN_CHARS, SHOWN_EVIDENCE, type TriageOutput } from "../src/triage/output.js";
 import { outputValidator } from "../src/runs/output.js";
-import { renderTriage, type Rendered } from "../src/triage/render.js";
+import { citedIds, renderTriage, type Rendered } from "../src/triage/render.js";
 import { recordKey, TRIAGE_COMMAND, TriageService, type TriageCommand, type TriageSlack } from "../src/triage/service.js";
 import { messageText, type SlackMessageLike } from "../src/triage/slack.js";
 import { cleanTitle, parseAlertMessage } from "../src/triage/text.js";
@@ -103,56 +104,151 @@ const out = (over: Partial<TriageOutput> = {}): TriageOutput => ({
   confidence: "high",
   urgency: "watch",
   state: "normal since 2026-12-06 09:40 UTC",
-  reason: "Same OOM <event> as CollectorOOMKilled & co.",
-  cause: "restart ← node OOM ← joint-dpa pods without limits",
+  summary: "Same OOM <event> as CollectorOOMKilled & co. [E1]",
+  problem: "collector restarted 3 times on c1 since 09:30 UTC [E1][E9]",
+  cause: "node OOM from joint-dpa pods without limits (E1)",
   impact: "none found",
-  rule: "priority fits",
+  actions: [{ action: "Set memory limits", who: "workload owners" }],
   evidence: [
-    { id: "E1", finding: "24 SystemOOM events" },
-    { id: "E9", finding: "made up" },
+    { id: "E1", label: "SystemOOM events" },
+    { id: "E9", label: "made up" },
   ],
-  next_actions: [{ action: "Set memory limits", who: "workload owners" }],
   ...over,
 });
 const alert = parseAlertEvent(slackEvent(payload()))!;
 const blockText = (r: Rendered) => JSON.stringify(r.blocks);
+const FULL_AT = { kind: "full", at: new Date("2026-12-06T09:41:00Z") } as const;
 
 describe("renderTriage", () => {
-  it("links cited evidence from the ledger, flags ids the run never had, and escapes model text", () => {
-    const l = new Ledger(() => "default");
-    l.annotate({ id: "b", name: "o2__SearchSQL", args: sqlArgs('SELECT * FROM "k8s_events" LIMIT 5'), isError: false });
-    const r = renderTriage({ out: out(), ledger: l, alert, phase: { kind: "first_look" } });
-    const t = blockText(r);
-    expect(t).toContain("*Duplicate* (confidence high) · Watch");
-    expect(t).toContain(`<${BASE}/web/logs?`);
-    expect(t).toContain("2026-12-06 08:00–11:20 UTC");
-    expect(t).toContain("which no query of this run has");
-    expect(t).toContain("Same OOM &lt;event&gt; as CollectorOOMKilled &amp; co.");
+  const refs = new Map([
+    ["E1", { url: "https://o2.example.com/web/short/abc?org_identifier=default", fallbackLabel: "SQL · k8s_events" }],
+    ["E2", { url: `https://o2.example.com/web/metrics?query=${"q".repeat(400)}`, fallbackLabel: "PromQL" }],
+    ["E3", { fallbackLabel: "GetAlert" }],
+  ]);
+
+  it("puts the verdict and summary first, then one line each, with evidence only as numbered links", () => {
+    const r = renderTriage({ out: out({ rule: "fires on one sample [E2]" }), refs, lang: "en", phase: FULL_AT });
+    const [status, head, lines, actions, references] = r.blocks as { text?: { text: string }; elements?: { text: string }[] }[];
+    expect(status!.elements![0]!.text).toBe(":mag: *Triage* · updated 09:41 UTC");
+    expect(head!.text!.text).toBe(
+      ":link: *Duplicate* · Watch · confidence high · normal since 2026-12-06 09:40 UTC\nSame OOM &lt;event&gt; as CollectorOOMKilled &amp; co. <https://o2.example.com/web/short/abc?org_identifier=default|[1]>",
+    );
+    // E9 is no query of this run: its citation is dropped. E2's link is too long to put inline.
+    expect(lines!.text!.text).toBe(
+      "*Problem*: collector restarted 3 times on c1 since 09:30 UTC <https://o2.example.com/web/short/abc?org_identifier=default|[1]>\n*Cause*: node OOM from joint-dpa pods without limits <https://o2.example.com/web/short/abc?org_identifier=default|[1]>\n*Impact*: none found\n*Rule*: fires on one sample [2]",
+    );
+    expect(actions!.text!.text).toBe("*Next steps*\n• Set memory limits (workload owners)");
+    expect(references!.elements!.map((e) => e.text)).toEqual([
+      "*References*",
+      "<https://o2.example.com/web/short/abc?org_identifier=default|[1] SystemOOM events>",
+      `<https://o2.example.com/web/metrics?query=${"q".repeat(400)}|[2] PromQL>`,
+    ]);
+    expect(r.text).toBe("Duplicate · Watch: Same OOM <event> as CollectorOOMKilled & co.");
+  });
+
+  it("leaves out the rule when it fits, and numbers listed evidence nobody cited after the cited", () => {
+    const t = blockText(renderTriage({ out: out({ evidence: [{ id: "E3", label: "the rule" }, { id: "E1", label: "SystemOOM events" }] }), refs, lang: "en", phase: FULL_AT }));
+    expect(t).not.toContain("*Rule*");
+    expect(t).toContain("[2] the rule");
+    expect(t).not.toContain("<undefined");
+  });
+
+  it("shows the first look short: the verdict, summary, problem and references, no actions or buttons", () => {
+    const t = blockText(renderTriage({ out: out(), refs, lang: "en", phase: { kind: "first_look" }, ratingKey: "triage/2026-12-06/C1-0123456789abcdef" }));
+    expect(t).toContain("*First look* · investigating further");
+    expect(t).toContain("*Problem*");
+    expect(t).not.toContain("*Cause*");
+    expect(t).not.toContain("Next steps");
     expect(t).not.toContain("triage.rate");
-    expect(r.text).toMatch(/^Duplicate \(high\) · Watch: /);
+  });
+
+  it("writes its labels in the channel's language", () => {
+    const r = renderTriage({
+      out: out({ verdict: "real", urgency: "act_now", revision: "revised" }),
+      refs,
+      lang: "zh",
+      phase: FULL_AT,
+      ratingKey: "triage/2026-12-06/C1-0123456789abcdef",
+      footer: { queries: 12, seconds: 40, onsetUs: 1796549774980630, identity: "o2" },
+    });
+    const t = blockText(r);
+    for (const s of [":red_circle: *真实告警* · 立即处理 · 置信度高", "*问题*：", "*原因*：", "*影响*：", "*建议*", "• Set memory limits（workload owners）", "*参考*", "09:41 UTC 更新 · 首轮结论已修正", "12 次查询 · 40 秒 · 触发 2026-12-06 09:36 UTC", "👍 有帮助"]) {
+      expect(t).toContain(s);
+    }
+    expect(r.text).toMatch(/^真实告警 · 立即处理: /);
   });
 
   it("shows the rating buttons on the full triage, with the record key", () => {
-    const r = renderTriage({ out: out({ revision: "kept" }), ledger: new Ledger(() => undefined), alert, phase: { kind: "full", at: new Date("2026-12-06T09:41:00Z") }, ratingKey: "triage/2026-12-06/C1-1796549775173209" });
-    const t = blockText(r);
+    const t = blockText(renderTriage({ out: out({ revision: "kept" }), refs, lang: "en", phase: FULL_AT, ratingKey: "triage/2026-12-06/C1-1796549775173209" }));
     expect(t).toContain("updated 09:41 UTC · first look kept");
     expect(t).toContain('"value":"triage/2026-12-06/C1-1796549775173209|up"');
     expect(t).toContain('"action_id":"triage.rate.down"');
   });
 
-  it("shows each field only up to its length and the first evidence lines and actions", () => {
+  it("shows each field only up to its length, and only the first actions and references", () => {
+    const many = new Map(Array.from({ length: SHOWN_EVIDENCE + 1 }, (_, i) => [`E${i + 1}`, { fallbackLabel: `ref ${i + 1}` }]));
     const long = out({
-      rule: `${"r".repeat(SHOWN_CHARS.rule)}TAIL`,
-      evidence: Array.from({ length: SHOWN_EVIDENCE + 1 }, (_, i) => ({ id: `E${i + 1}`, finding: `finding ${i + 1}` })),
-      next_actions: Array.from({ length: SHOWN_ACTIONS + 1 }, (_, i) => ({ action: `action ${i + 1}`, who: "owners" })),
+      summary: "s",
+      problem: "p",
+      cause: `${"r".repeat(SHOWN_CHARS.cause)}TAIL`,
+      evidence: [...many.keys()].map((id) => ({ id, label: `label ${id}` })),
+      actions: Array.from({ length: SHOWN_ACTIONS + 1 }, (_, i) => ({ action: `action ${i + 1}`, who: "owners" })),
     });
-    const t = blockText(renderTriage({ out: long, ledger: new Ledger(() => undefined), alert, phase: { kind: "first_look" } }));
-    expect(t).toContain(`${"r".repeat(SHOWN_CHARS.rule - 1)}…`);
+    const t = blockText(renderTriage({ out: long, refs: many, lang: "en", phase: FULL_AT }));
+    expect(t).toContain(`${"r".repeat(SHOWN_CHARS.cause - 1)}…`);
     expect(t).not.toContain("TAIL");
-    expect(t).toContain(`finding ${SHOWN_EVIDENCE}`);
-    expect(t).not.toContain(`finding ${SHOWN_EVIDENCE + 1}`);
+    expect(t).toContain(`[${SHOWN_EVIDENCE}] label E${SHOWN_EVIDENCE}`);
+    expect(t).not.toContain(`label E${SHOWN_EVIDENCE + 1}`);
     expect(t).toContain(`action ${SHOWN_ACTIONS}`);
     expect(t).not.toContain(`action ${SHOWN_ACTIONS + 1}`);
+  });
+
+  it("finds every cited id in order, then the listed ones", () => {
+    expect(citedIds(out({ rule: "see [E4, E2]", actions: [{ action: "check （E7）", who: "x" }] }))).toEqual(["E1", "E9", "E4", "E2", "E7"]);
+  });
+});
+
+describe("evidence links", () => {
+  it("opens PromQL in the metrics page with its window, and an alert on its page once its folder is known", () => {
+    const l = new Ledger(() => "default");
+    l.annotate({ id: "p", name: "o2__PrometheusRangeQuery", args: { query: 'up{job="kubelet"}', start: "2026-12-08T20:00:00Z", end: "2026-12-08T21:00:00Z" }, isError: false });
+    l.annotate({ id: "g", name: "o2__tools_call", args: { tool: "GetAlert", args: { alert_id: "3N2RK" } }, isError: false });
+    const metrics = new URL(evidenceUrl(l.get("E1")!, BASE, l)!);
+    expect(`${metrics.origin}${metrics.pathname}`).toBe(`${BASE}/web/metrics`);
+    expect(Object.fromEntries(metrics.searchParams)).toEqual({
+      org_identifier: "default",
+      query_type: "promql",
+      query: Buffer.from('up{job="kubelet"}').toString("base64"),
+      from: "1796760000000000",
+      to: "1796763600000000",
+    });
+    // No ListAlerts yet: the alert's folder is unknown, so no link.
+    expect(evidenceUrl(l.get("E2")!, BASE, l)).toBeUndefined();
+    l.annotate({ id: "a", name: "o2__tools_call", args: { tool: "ListAlerts", args: {} }, isError: false });
+    l.record({ id: "a", output: 'Evidence E3: cite this result as [E3].\n{"total":1,"items":[{"alert_id":"3N2RK","folder_id":"753","name":"x"}]}' });
+    expect(evidenceUrl(l.get("E2")!, BASE, l)).toBe(`${BASE}/web/alerts/detail/3N2RK?folder=753&org_identifier=default`);
+    expect(evidenceUrl(l.get("E3")!, BASE, l)).toBe(`${BASE}/web/alerts/detail/3N2RK?folder=753&org_identifier=default`);
+    expect(metricsLink(BASE, "default", { query: "up" })).toBe(`${BASE}/web/metrics?org_identifier=default&query_type=promql&query=dXA%3D`);
+  });
+
+  it("shortens through O2's short-URL API with the MCP server's headers, and only for O2 MCP servers", async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    const fetchFn = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ short_url: "https://o2.example.com/web/short/76de?org_identifier=default" }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const servers: { name: string; url: string; headersFromEnv: Record<string, string> }[] = [
+      { name: "o2", url: "http://o2.test:5080/api/default/mcp", headersFromEnv: { Authorization: "O2_AUTH" } },
+      { name: "other", url: "http://tools.test/mcp", headersFromEnv: {} },
+    ];
+    const shorten = o2Shortener(servers, { O2_AUTH: "Basic abc" }, fetchFn);
+    expect(await shorten("o2", `${BASE}/web/logs?q=1`)).toBe("https://o2.example.com/web/short/76de?org_identifier=default");
+    expect(calls[0]!.url).toBe("http://o2.test:5080/api/default/short");
+    expect(calls[0]!.init.headers).toMatchObject({ Authorization: "Basic abc" });
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ original_url: `${BASE}/web/logs?q=1` });
+    expect(await shorten("other", `${BASE}/web/logs?q=1`)).toBeUndefined();
+    const failing = o2Shortener(servers, {}, (async () => new Response("no", { status: 403 })) as unknown as typeof fetch);
+    expect(await failing("o2", `${BASE}/web/logs?q=1`)).toBeUndefined();
   });
 });
 
@@ -163,16 +259,17 @@ describe("triage output schema", () => {
     const full = outputValidator(FULL_SCHEMA);
     const long = out({
       revision: "kept",
-      rule: "x".repeat(5000),
-      evidence: Array.from({ length: 9 }, (_, i) => ({ id: `E${i + 1}`, finding: "y".repeat(2000) })),
-      next_actions: Array.from({ length: 9 }, () => ({ action: "z".repeat(2000), who: "owners" })),
+      cause: "x".repeat(5000),
+      detail: "d".repeat(20000),
+      evidence: Array.from({ length: 20 }, (_, i) => ({ id: `E${i + 1}`, label: "y".repeat(500) })),
+      actions: Array.from({ length: 9 }, () => ({ action: "z".repeat(2000), who: "owners" })),
     });
     expect(full(long)).toBe(true);
     expect(outputValidator(FIRST_LOOK_SCHEMA)(out())).toBe(true);
     expect(full(out())).toBe(false); // no revision
     expect(full({ ...long, verdict: "maybe" })).toBe(false);
-    expect(full({ ...long, evidence: [{ id: "first", finding: "f" }] })).toBe(false);
-    expect(full({ ...long, rule: "" })).toBe(false);
+    expect(full({ ...long, evidence: [{ id: "first", label: "f" }] })).toBe(false);
+    expect(full({ ...long, cause: "" })).toBe(false);
   });
 });
 
@@ -285,7 +382,7 @@ describe("TriageService", () => {
     expect(calls.map((c) => c.op)).toEqual(["reply", "update", "update"]);
     expect(calls[0]).toMatchObject({ channel: "C1", ts: alert.ts, metadata: { event_type: "neotags_triage" } });
     expect(blockText(calls[1]!.m!)).toContain("First look");
-    expect(blockText(calls[2]!.m!)).toContain("*Real*");
+    expect(blockText(calls[2]!.m!)).toContain("*Real alert*");
     expect(blockText(calls[2]!.m!)).toContain(`${key}|up`);
     expect(calls.slice(1).every((c) => c.ts === "1796549800.000100")).toBe(true);
 
@@ -299,6 +396,26 @@ describe("TriageService", () => {
     const rec = JSON.parse((await store.get(`${key}/run.json`))!.body);
     expect(rec).toMatchObject({ v: 1, threads: [{ channel: "C1", ts: alert.ts, reply: "1796549800.000100" }], version: "issue-triage-moose@0.4.0", phases: { firstLook: { runId: "run1" }, full: { runId: "run2", output: { verdict: "real" } } } });
     expect(rec.phases.full.evidence[0]).toMatchObject({ id: "E1", output: "10 rows", sql: { stream_name: "triggers" } });
+  });
+
+  it("writes a channel's language and links the evidence through the shortener", async () => {
+    const zhCfg = loadConfig(env, () => `${cfgYaml}  channelLanguages: { C1: zh }\n`);
+    const runs = fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "kept" }) }]);
+    const { slack, calls } = fakeSlack();
+    const shortened: string[] = [];
+    const shorten = async (server: string, url: string) => {
+      shortened.push(`${server} ${url.split("?")[0]}`);
+      return "https://o2.example.com/web/short/e1?org_identifier=default";
+    };
+    const t = new TriageService({ cfg: zhCfg, runs, slack, registry: new MemoryTriageRegistry(), shorten, log, now: () => at });
+    await t.onAlert(alert);
+    await settle(t);
+    expect(runs.inputs.every((i) => i.notes!.some((n) => n.includes("Simplified Chinese")))).toBe(true);
+    const last = blockText(calls.at(-1)!.m!);
+    expect(last).toContain("*真实告警*");
+    expect(last).toContain("<https://o2.example.com/web/short/e1?org_identifier=default|[1] SystemOOM events>");
+    expect(shortened).toEqual([`o2 ${BASE}/web/logs`, `o2 ${BASE}/web/logs`]); // E1 of each run; E9 isn't a query
+    expect(await t.onRate(`${recordKey(alert)}|up`, "U1", { channel: "C1" })).toBe("已记录 👍，谢谢");
   });
 
   const twoChannels = loadConfig(env, () => cfgYaml.replace("channels: [C1]", "channels: [C1, C2]"));
@@ -322,7 +439,7 @@ describe("TriageService", () => {
     // Each thread's last message is the full triage, with the one firing's rating buttons.
     for (const channel of ["C1", "C2"]) {
       const last = blockText(calls.filter((c) => c.channel === channel).at(-1)!.m!);
-      expect(last).toContain("*Real*");
+      expect(last).toContain("*Real alert*");
       expect(last).toContain(`${recordKey(alert)}|up`);
     }
   });
@@ -369,7 +486,7 @@ describe("TriageService", () => {
     await settle(t);
     expect(calls.map((c) => c.op)).toEqual(["reply", "update"]);
     expect(blockText(calls[0]!.m!)).toContain("First look");
-    expect(blockText(calls[1]!.m!)).toContain("*Real*");
+    expect(blockText(calls[1]!.m!)).toContain("*Real alert*");
   });
 
   it("says so when neither run gives an answer", async () => {
@@ -653,7 +770,7 @@ describe("triage command", () => {
     const replies = calls.filter((c) => c.op === "reply");
     expect(replies).toHaveLength(2);
     const last = blockText(calls.at(-1)!.m!);
-    expect(last).toContain("*Real*");
+    expect(last).toContain("*Real alert*");
     expect(last).not.toContain(`${recordKey(alert)}|up`);
   });
 
@@ -736,6 +853,7 @@ describe("triage config", () => {
   it("needs channels, platforms with orgs whose servers exist, one org per server, and the triage entry's packs", () => {
     expect(() => loadConfig(env, () => "triage: { enabled: true }")).toThrow(/at least one channel[\s\S]*at least one O2 platform[\s\S]*entry's skill packs/);
     expect(() => loadConfig(env, () => `${cfgYaml}\n  firstLook: { maxSteps: 99 }`)).toThrow(/agent.maxSteps/);
+    expect(() => loadConfig(env, () => `${cfgYaml}  channelLanguages: { C9: zh }\n`)).toThrow(/"C9"\s*\],\s*"message": "not one of triage.channels"/);
     expect(() => loadConfig(env, () => cfgYaml.replace("{ default: o2 }", "{ default: nope }"))).toThrow(/MCP server .*nope.* is not in mcp.servers/);
     expect(() => loadConfig(env, () => cfgYaml.replace("{ default: o2live }", "{ default: o2 }"))).toThrow(/MCP server .*o2.* already queries org default of https:\/\/o2.example.com/);
     expect(() => loadConfig(env, () => cfgYaml.replace(LIVE, BASE))).toThrow(/platform https:\/\/o2.example.com is listed twice/);

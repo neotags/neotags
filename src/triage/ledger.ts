@@ -15,6 +15,8 @@ export interface Evidence {
   sql?: SqlCallArgs;
   /** PrometheusRangeQuery: the PromQL and its window as given. */
   promql?: { query: string; start?: string; end?: string };
+  /** GetAlert, ListAlerts of one alert: the alert it read, for a link to its page. */
+  alertId?: string;
   /** What the tool returned, as the observer saw it (capped). */
   output?: string;
 }
@@ -29,6 +31,8 @@ const MAX_ENTRIES = 60;
 export class Ledger {
   private byCall = new Map<string, Evidence>();
   private list: Evidence[] = [];
+  /** Alert id → folder id, from ListAlerts results: an alert's page needs its folder. */
+  private folders = new Map<string, string>();
 
   /** @param orgOf the O2 org an MCP server queries (its entry in triage.platforms, reversed). */
   constructor(private orgOf: (server: string) => string | undefined) {}
@@ -46,16 +50,28 @@ export class Ledger {
       if (sql) e.sql = sql;
     } else if (t.tool === "PrometheusRangeQuery" && typeof t.args.query === "string") {
       e.promql = { query: t.args.query, ...(typeof t.args.start === "string" && { start: t.args.start }), ...(typeof t.args.end === "string" && { end: t.args.end }) };
+    } else if (t.tool === "GetAlert" && typeof t.args.alert_id === "string") {
+      e.alertId = t.args.alert_id;
     }
     this.byCall.set(call.id, e);
     this.list.push(e);
     return `Evidence ${id}: cite this result as [${id}].`;
   };
 
-  /** RunObserver.toolEnd: keeps what the call returned with its entry. */
+  /** RunObserver.toolEnd: keeps what the call returned with its entry, and the folders ListAlerts named. */
   record(end: { id: string; output: string }): void {
     const e = this.byCall.get(end.id);
-    if (e) e.output = end.output;
+    if (!e) return;
+    e.output = end.output;
+    if (e.tool === "ListAlerts") {
+      const items = listedAlerts(end.output);
+      for (const a of items) this.folders.set(a.alert_id, a.folder_id);
+      if (items.length === 1) e.alertId = items[0]!.alert_id;
+    }
+  }
+
+  folderOf(alertId: string): string | undefined {
+    return this.folders.get(alertId);
   }
 
   get(id: string): Evidence | undefined {
@@ -64,6 +80,18 @@ export class Ledger {
 
   entries(): readonly Evidence[] {
     return this.list;
+  }
+}
+
+/** The alerts of a ListAlerts result (its JSON, after any evidence line the annotation put first). */
+function listedAlerts(output: string): { alert_id: string; folder_id: string }[] {
+  const json = output.slice(output.indexOf("{"));
+  try {
+    const items = (JSON.parse(json) as { items?: unknown }).items;
+    if (!Array.isArray(items)) return [];
+    return items.filter((a): a is { alert_id: string; folder_id: string } => typeof a?.alert_id === "string" && typeof a?.folder_id === "string");
+  } catch {
+    return [];
   }
 }
 

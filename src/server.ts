@@ -25,6 +25,7 @@ import { startTelemetry } from "./telemetry/index.js";
 import { setAgentVersions } from "./telemetry/spans.js";
 import { createRedis, RedisDedupe, RedisSessionLock } from "./state/redis.js";
 import { TriageService } from "./triage/service.js";
+import { o2Shortener } from "./triage/links.js";
 import { MemoryTriageRegistry, RedisTriageRegistry } from "./triage/registry.js";
 import { triageSlack, type TriageWebApi } from "./triage/slack.js";
 import { HttpOnyxClient, type OnyxClient } from "./tools/onyx.js";
@@ -241,6 +242,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled) {
         ...(bucket && { store: new S3ArtifactStore({ bucket }) }),
         ...(versions.triage && { version: versions.triage }),
         captureContent: cfg.telemetry.captureContent,
+        shorten: o2Shortener(cfg.mcp.servers, process.env),
         log,
       });
       log.info({ channels: cfg.triage.channels, platforms: cfg.triage.platforms }, "triage enabled");
