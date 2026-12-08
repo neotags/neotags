@@ -9,8 +9,8 @@ import { parseAlertEvent, type AlertEvent } from "../src/triage/event.js";
 import { Ledger, logsLink } from "../src/triage/ledger.js";
 import type { TriageOutput } from "../src/triage/output.js";
 import { renderTriage, type Rendered } from "../src/triage/render.js";
-import { recordKey, TriageService, type TriageSlack } from "../src/triage/service.js";
-import { messageText } from "../src/triage/slack.js";
+import { recordKey, TRIAGE_COMMAND, TriageService, type TriageCommand, type TriageSlack } from "../src/triage/service.js";
+import { messageText, type SlackMessageLike } from "../src/triage/slack.js";
 import { cleanTitle, parseAlertMessage } from "../src/triage/text.js";
 
 const BASE = "https://o2.example.com";
@@ -194,8 +194,9 @@ function fakeRuns(plans: ({ output?: TriageOutput; state?: RunResult["state"]; r
   };
 }
 
-function fakeSlack() {
-  const calls: { op: string; channel: string; ts: string; m?: Rendered; metadata?: unknown }[] = [];
+/** Slack as triage sees it; `posts` are the messages `message()` returns, by `<channel>/<ts>`. */
+function fakeSlack(posts: Record<string, SlackMessageLike> = {}) {
+  const calls: { op: string; channel: string; ts: string; m?: Rendered; metadata?: unknown; text?: string; user?: string }[] = [];
   let replies = 0;
   const slack: TriageSlack = {
     async reply(channel, threadTs, m, metadata) {
@@ -205,8 +206,11 @@ function fakeSlack() {
     async update(channel, ts, m) {
       calls.push({ op: "update", channel, ts, m });
     },
-    async messageText() {
-      return "*[obs]_CollectorRestarted* is firing\nImpact: ...";
+    async message(channel, ts) {
+      return posts[`${channel}/${ts}`] ?? { text: "*[obs]_CollectorRestarted* is firing\nImpact: ..." };
+    },
+    async notice(channel, threadTs, user, text) {
+      calls.push({ op: "notice", channel, ts: threadTs, user, text });
     },
   };
   return { slack, calls };
@@ -457,6 +461,80 @@ const o2Post = (over: Record<string, unknown> = {}, title = "[critical] [obs]_Co
     ],
     ...over,
   });
+
+describe("triage command", () => {
+  const at = new Date("2026-12-08T18:40:00Z");
+  const twoRuns = () => fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]);
+  const asked = (over: Partial<TriageCommand> = {}): TriageCommand => ({ channel: "C1", threadTs: alert.ts, ts: "1796755300.000001", user: "U7", again: false, ...over });
+  /** The alert message as conversations.history returns it with include_all_metadata. */
+  const posted = (p: Record<string, unknown>): SlackMessageLike => ({ ts: alert.ts, bot_id: "BMOOSE1", text: "", metadata: { event_type: "o2_alert", event_payload: p }, attachments: [{ title: "[obs]_CollectorRestarted", text: "Cluster: c1" }] });
+
+  it("triages an alert that resolved and repeated, from its metadata, and tells the run it was asked for", async () => {
+    const runs = twoRuns();
+    const { slack, calls } = fakeSlack({ [`C1/${alert.ts}`]: posted(payload({ status: "resolved", refire_count: 3 })) });
+    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    await t.onCommand(asked());
+    await settle(t);
+    expect(runs.inputs).toHaveLength(2);
+    expect(runs.inputs[0]!.context).toMatchObject({ alert: { id: alert.alertId, status: "resolved" }, message: expect.stringContaining("Cluster: c1") });
+    expect(runs.inputs[0]!.notes!.join("\n")).toMatch(/asked for this triage[\s\S]*resolved now/);
+    expect(calls.map((c) => c.op)).toEqual(["reply", "update", "update"]);
+    expect(blockText(calls.at(-1)!.m!)).toContain(`${recordKey(alert)}|up`);
+  });
+
+  it("points to the triage already in the thread, and runs a new one on `again`", async () => {
+    const runs = fakeRuns([{ output: out() }, { output: out() }, { output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]);
+    const { slack, calls } = fakeSlack({ [`C1/${alert.ts}`]: posted(payload()) });
+    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    await t.onAlert(alert);
+    await settle(t);
+    await t.onCommand(asked());
+    await settle(t);
+    expect(runs.inputs).toHaveLength(2);
+    expect(calls.at(-1)).toMatchObject({ op: "notice", user: "U7", text: expect.stringContaining("triaged above") });
+
+    await t.onCommand(asked({ again: true }));
+    await settle(t);
+    expect(runs.inputs).toHaveLength(4);
+    const replies = calls.filter((c) => c.op === "reply");
+    expect(replies).toHaveLength(2);
+    const last = blockText(calls.at(-1)!.m!);
+    expect(last).toContain("*Real*");
+    expect(last).not.toContain(`${recordKey(alert)}|up`);
+  });
+
+  it("triages a post without metadata from its text", async () => {
+    const runs = twoRuns();
+    const post = o2Post({ ts: "1796652823.812289" });
+    const { slack } = fakeSlack({ "C1/1796652823.812289": post });
+    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    await t.onCommand(asked({ threadTs: "1796652823.812289" }));
+    await settle(t);
+    expect(runs.inputs).toHaveLength(2);
+    expect(runs.inputs[0]!.context).toMatchObject({ alert: { identity: "text", name: "[critical] [obs]_CollectorRestarted on kube_pod_container_status_restarts_total" } });
+  });
+
+  it("says why when the thread doesn't start with an alert it triages", async () => {
+    const runs = fakeRuns([]);
+    const other = posted(payload({ base_url: "https://o2-other.example.com/" }));
+    const { slack, calls } = fakeSlack({ "C1/1.1": { ts: "1.1", text: "can someone look at this?" }, "C1/2.2": { ...other, ts: "2.2" }, "C1/3.3": { ...grafanaPost({ ts: "3.3" }) } });
+    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    for (const threadTs of ["1.1", "2.2", "3.3"]) await t.onCommand(asked({ threadTs }));
+    await settle(t);
+    expect(runs.inputs).toHaveLength(0);
+    expect(calls.map((c) => c.text)).toEqual([
+      expect.stringContaining("doesn't start with an alert post"),
+      expect.stringContaining("I don't triage alerts from https://o2-other.example.com"),
+      expect.stringContaining("doesn't link to an O2 I triage"),
+    ]);
+  });
+
+  it("is `triage`, `triage this` or `triage it`, with an optional `again`, and nothing longer", () => {
+    for (const s of ["triage", " Triage this", "triage again", "triage it again."]) expect(TRIAGE_COMMAND.test(s), s).toBe(true);
+    expect(TRIAGE_COMMAND.exec("triage this again")?.[1]).toBeTruthy();
+    for (const s of ["triage this alert and explain the cause", "why did this fire? triage", "triaged?"]) expect(TRIAGE_COMMAND.test(s), s).toBe(false);
+  });
+});
 
 describe("parseAlertMessage", () => {
   it("reads a bot post's title, links and status", () => {

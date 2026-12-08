@@ -5,6 +5,7 @@ import { authorize } from "../guardrails/policy.js";
 import type { Router } from "../router/index.js";
 import { createSlackReader, type SlackReader, type SlackWebApi } from "../tools/slack.js";
 import { parseAlertEvent, type AlertEvent } from "../triage/event.js";
+import { TRIAGE_COMMAND, type TriageCommand } from "../triage/service.js";
 import { parseAlertMessage, type AlertMessage } from "../triage/text.js";
 import type { Notifier, ReplyTarget, Task } from "../task.js";
 import { Dedupe, type EventDedupe } from "./dedupe.js";
@@ -25,6 +26,7 @@ export interface SlackDeps {
 export interface TriageHooks {
   onAlert(e: AlertEvent): Promise<void>;
   onMessage(m: AlertMessage): Promise<void>;
+  onCommand(c: TriageCommand): Promise<void>;
   onRate(value: string, user: string, where: { channel: string; messageTs?: string }): Promise<string | undefined>;
 }
 
@@ -172,6 +174,22 @@ export function createSlack(
     const user = event.user;
     if (!user || !context.botUserId) return;
     if (await dedupe.isDuplicate(eventId)) return;
+    const text = stripMention(event.text, context.botUserId);
+
+    // `@bot triage` in an alert's thread in a triage channel: not a task, the triage service answers it.
+    const command = TRIAGE_COMMAND.exec(text);
+    const hooks = triage();
+    if (command && hooks && event.thread_ts && event.thread_ts !== event.ts && cfg.triage.channels.includes(event.channel)) {
+      const decision = authorize({ allowedChannels: cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers }, event.channel, user);
+      if (!decision.ok) {
+        log.info({ eventId, user, channel: event.channel, reason: decision.reason }, "denied");
+        await safely("react", () => notifier.react({ kind: "slack", channel: event.channel, threadTs: event.thread_ts! }, event.ts, "no_entry_sign"), { eventId });
+        return;
+      }
+      const c: TriageCommand = { channel: event.channel, threadTs: event.thread_ts, ts: event.ts, user, again: !!command[1] };
+      await safely("triage", () => hooks.onCommand(c), { eventId });
+      return;
+    }
 
     await runTask({
       eventId,
@@ -179,7 +197,7 @@ export function createSlack(
       channel: event.channel,
       ts: event.ts,
       ...(event.thread_ts && { threadTs: event.thread_ts }),
-      text: stripMention(event.text, context.botUserId),
+      text,
       files: fileCount(event),
     });
   });
