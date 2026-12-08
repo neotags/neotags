@@ -79,6 +79,8 @@ export function createPortServer(o: { routes: Record<string, Route>; log: Pick<L
     const path = (req.url ?? "/").split("?")[0]!;
     // A kept-alive connection would pin its client to this Pod; closed, the next request finds a live one.
     if (draining) res.setHeader("connection", "close");
+    // A response begun before the drain (SSE) sent its headers without that; close its connection when it ends.
+    res.once("finish", () => draining && req.socket.end());
     if (req.method === "GET" && path === "/healthz") return void res.writeHead(200, { "content-type": "text/plain" }).end("ok");
     if (req.method === "GET" && path === "/metrics" && o.metrics) {
       return void res.writeHead(200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" }).end(o.metrics());
