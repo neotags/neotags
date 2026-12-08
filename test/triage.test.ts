@@ -529,6 +529,17 @@ describe("triage command", () => {
     ]);
   });
 
+  it("says so when Slack refuses to read the thread's first message", async () => {
+    const runs = fakeRuns([]);
+    const { slack, calls } = fakeSlack();
+    const refusing: TriageSlack = { ...slack, message: async () => Promise.reject(new Error("not_in_channel")) };
+    const t = new TriageService({ cfg, runs, slack: refusing, registry: new MemoryTriageRegistry(), log, now: () => at });
+    await t.onCommand(asked());
+    await settle(t);
+    expect(runs.inputs).toHaveLength(0);
+    expect(calls).toEqual([expect.objectContaining({ op: "notice", user: "U7", text: expect.stringContaining("couldn't read this thread's first message") })]);
+  });
+
   it("is `triage`, `triage this` or `triage it`, with an optional `again`, and nothing longer", () => {
     for (const s of ["triage", " Triage this", "triage again", "triage it again."]) expect(TRIAGE_COMMAND.test(s), s).toBe(true);
     expect(TRIAGE_COMMAND.exec("triage this again")?.[1]).toBeTruthy();
