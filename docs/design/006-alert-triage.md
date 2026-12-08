@@ -329,17 +329,26 @@ What step 1 implements, and where it differs from §2 to §7:
   session; only the alert's org's MCP server (`mcp.only`); results through `submit_output` (`src/triage/output.ts`).
   The schema rejects only what code relies on (required fields, enums, evidence ids), never a length or a count:
   the model can't count characters, and two runs were lost to fields a few characters over a cap. The reply shows
-  each field up to its own length (`SHOWN_CHARS`) and the first 5 evidence lines and 4 actions; the record and the
-  trace keep the output whole.
+  each field up to its own length (`SHOWN_CHARS`), 3 actions and 8 references; the record and the trace keep the
+  output whole, with `detail`, the full reasoning the reply leaves out.
 - **Evidence** (`src/triage/ledger.ts`): `RunInput.annotateTool` lets the entry put a line before a tool result
   the model reads (pi's `afterToolCall`); triage numbers each MCP result that ran (`Evidence E3: cite this result
-  as [E3]`) and records its executed arguments and output. The output cites ids; an id the run never had is shown
-  as such. SQL evidence links to the O2 logs page with the query, window and org that ran (the panel's own "View
-  in Logs" scheme). PromQL evidence shows the query and window without a link: O2 has no deep link for PromQL that
-  the panel uses. Short links and the link checker are step 4.
+  as [E3]`) and records its executed arguments and output. The text cites ids inline; an id the run never had is
+  dropped. Each cited result links to O2 as it ran (`src/triage/links.ts`): SQL to the logs page (the panel's "View
+  in Logs" scheme), PromQL to the metrics page (its share-link scheme: `query_type=promql`, the query in base64,
+  `from`/`to` in µs), an alert's tools to its status page once a ListAlerts result named its folder. Links are
+  shortened through O2's short-URL API (`…/api/<org>/short`, the MCP server's own headers); a link that can't be is
+  kept long, and one too long to put inline is only in the references. The link checker is step 4.
 - **Reply** (`src/triage/render.ts`): posted at once ("looking into this alert"), replaced by the first look, then
-  by the full triage with "updated HH:MM UTC · first look kept / revised / overturned". If the full run gives no
+  by the full triage with "updated HH:MM UTC · first look kept / revised / overturned". It reads top down: a badge
+  (verdict, urgency, confidence, state) with a one- or two-sentence summary; one line each for the problem, the
+  cause (or "undetermined", what was ruled out and the check that decides it) and the impact, and the rule only
+  when it is at fault; up to 3 next steps; the references, numbered links in order of first citation (`[1]` in the
+  text is the same link). The first look shows the badge, summary, problem and references. If the full run gives no
   result, the first look stays, marked as all there is; if neither does, the reply says to triage by hand.
+- **Language**: `triage.language` (`en`, `zh`), or `triage.channelLanguages[<channel>]` for the channel the triage
+  started in. Code writes its labels in it and the model its text (metric, host, query and id names as they are).
+  A firing in channels of different languages gets one reply, in the first channel's.
 - **Ratings**: 👍/👎 buttons on the final reply (action `triage.rate.up|down`, value `<record key>|up|down`, then
   the triage's traceparent), the same in every thread of the firing. Each click is stored as
   `feedback/<epoch ms>-<user>.json` next to the run record, with the channel and message it came from, logged, and

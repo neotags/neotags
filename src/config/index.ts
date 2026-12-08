@@ -378,6 +378,11 @@ const fileSchema = z.object({
       enabled: z.boolean().default(false),
       // Channels whose alert posts are triaged; any other channel's are ignored.
       channels: z.array(z.string().min(1)).default([]),
+      // The reply's language (its labels, and the text the model writes): `language`, unless the channel the triage
+      // started in has its own in `channelLanguages` (channel id -> language). One triage has one language: threads of
+      // the same firing in other channels show the same reply.
+      language: z.enum(["en", "zh"]).default("en"),
+      channelLanguages: z.record(z.string().min(1), z.enum(["en", "zh"])).prefault({}),
       // The O2 platforms whose alerts are triaged, by the base URL their alerts carry (the platform's web URL), each
       // with its orgs: O2 org identifier -> the MCP server that queries it. An alert from another platform, or of an
       // org its platform doesn't list, is ignored: its data isn't reachable. The run gets only that org's server.
@@ -478,6 +483,9 @@ const fileSchema = z.object({
   }
   if (t.firstLook.maxSteps > cfg.agent.maxSteps) ctx.addIssue({ code: "custom", path: ["triage", "firstLook", "maxSteps"], message: "must not exceed agent.maxSteps" });
   if (t.firstLook.wallClockSec > cfg.agent.wallClockSec.triage) ctx.addIssue({ code: "custom", path: ["triage", "firstLook", "wallClockSec"], message: "must not exceed agent.wallClockSec.triage" });
+  for (const ch of Object.keys(t.channelLanguages)) {
+    if (!t.channels.includes(ch)) ctx.addIssue({ code: "custom", path: ["triage", "channelLanguages", ch], message: "not one of triage.channels" });
+  }
 });
 
 export interface Secrets {

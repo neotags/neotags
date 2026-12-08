@@ -7,9 +7,10 @@ import type { RunInput, RunResult } from "../runs/types.js";
 import { endTriageSpan, recordTriageRating, spanTraceId, startTriageSpan, traceparentOf, triageEvent, type TriageSpanOutcome } from "../telemetry/spans.js";
 import { firingKey, parseAlertEvent, type AlertEvent } from "./event.js";
 import { Ledger, type Evidence } from "./ledger.js";
+import { evidenceUrl, type Shortener } from "./links.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, type TriageOutput } from "./output.js";
 import { POSTING, type AlertThread, type Snapshot, type TriageRegistry } from "./registry.js";
-import { renderFailed, renderNoFirstLook, renderPending, renderTriage, utc, type Rendered } from "./render.js";
+import { citedIds, ratingThanks, renderFailed, renderNoFirstLook, renderPending, renderTriage, type EvidenceRef, type Lang, type Rendered } from "./render.js";
 import { messageText, type SlackMessageLike } from "./slack.js";
 import { parseAlertMessage, type AlertMessage } from "./text.js";
 
@@ -58,6 +59,8 @@ export interface TriageOptions {
   version?: string;
   /** Put the alert's context and the answer shown on the triage's root span (telemetry.captureContent). */
   captureContent?: boolean;
+  /** Shortens the reply's O2 links (O2's short-URL API); without one, links are the long ones. */
+  shorten?: Shortener;
   log: Pick<Logger, "info" | "warn" | "error">;
   now?: () => Date;
 }
@@ -66,11 +69,19 @@ export interface TriageOptions {
 const MESSAGE_CHARS = 6000;
 /** Evidence output kept in a record, per entry. */
 const RECORD_OUTPUT_CHARS = 4000;
+/** Links shortened per reply; the reply shows fewer (SHOWN_EVIDENCE), a later citation keeps its long link. */
+const MAX_LINKED = 12;
 
 const NOTES = [
   "This answer goes to the alert's Slack thread through submit_output: code writes the message from it, so the skill's Slack form and its link rules don't apply.",
-  "Cite evidence only by the ids printed before tool results ([E1], [E2], ...); put them in `evidence`, never write URLs. Write times in UTC.",
+  "The reply is read on call, often on a phone: keep each field to the sentences its description asks for, plain and specific (object, time, number), and put the full reasoning in `detail`.",
+  "Cite evidence inline in the text as [E<n>], with the ids printed before tool results, and list every cited id in `evidence` with a short label; code turns them into numbered links to the query in O2. Never write URLs or queries in the text. Write times in UTC.",
 ];
+
+/** What the model is told of the reply's language, beyond English. */
+const LANGUAGE_NOTE: Partial<Record<Lang, string>> = {
+  zh: "Write every text field (state, summary, problem, cause, impact, rule, actions, evidence labels, detail) in Simplified Chinese. Keep metric, label, host, alert, query and id names as they are.",
+};
 
 const FIRST_LOOK =
   "Triage the O2 alert in <page_context>: a first look, posted at once while a full triage runs after it. Use a few queries only: read the rule, check its trigger history around the onset and the state now, and the data the rule watches. Deliver the result with submit_output.";
@@ -313,7 +324,7 @@ export class TriageService {
    */
   private async catchUp(firing: string, thread: AlertThread): Promise<void> {
     if (!(await this.o.registry.claimReply(firing, thread))) return;
-    let shown = (await this.o.registry.snapshot(firing)) ?? { seq: 0, rendered: renderPending() };
+    let shown = (await this.o.registry.snapshot(firing)) ?? { seq: 0, rendered: renderPending(this.langOf(thread.channel)) };
     const replyTs = await this.post(firing, thread, shown.rendered);
     if (!replyTs) return;
     for (;;) {
@@ -342,10 +353,11 @@ export class TriageService {
       channel: e.channel,
     });
     const traceparent = traceparentOf(span);
+    const lang = this.langOf(e.channel);
     const end: Omit<TriageSpanOutcome, "threads"> = { outcome: "failed", phases: {}, input: "", captureContent: this.o.captureContent ?? false };
     let threads = 0;
     try {
-      await this.show(firing, 1, renderPending());
+      await this.show(firing, 1, renderPending(lang));
       triageEvent(span, "reply.pending");
       this.o.log.info({ channel: e.channel, ts: e.ts, alert: e.alertName, identity: e.identity, firing, record: key }, "triage started");
       const message = run.message ?? (await this.o.slack.message(e.channel, e.ts).then((m) => (m ? messageText(m) : undefined), () => undefined));
@@ -358,6 +370,7 @@ export class TriageService {
       end.input = JSON.stringify(context);
       const notes = [
         ...NOTES,
+        ...(LANGUAGE_NOTE[lang] ? [LANGUAGE_NOTE[lang]!] : []),
         ...(e.identity === "text" ? [TEXT_NOTE] : []),
         ...(run.requested ? [requestNote(e.status)] : []),
         `The alert's org is ${e.org}; query it with the ${server}__ tools.`,
@@ -373,7 +386,8 @@ export class TriageService {
         end.phases.first_look = first.record.state;
       }
       const firstOut = first?.record.output;
-      await this.show(firing, 2, firstOut ? renderTriage({ out: firstOut, ledger: first!.ledger, alert: e, phase: { kind: "first_look" } }) : renderNoFirstLook());
+      const firstShown = firstOut && renderTriage({ out: firstOut, refs: await this.refs(firstOut, first!.ledger, e.baseUrl), lang, phase: { kind: "first_look" } });
+      await this.show(firing, 2, firstShown || renderNoFirstLook(lang));
       triageEvent(span, "reply.first_look", { "neotags.triage.shown": firstOut ? "first_look" : "none" });
 
       const full = await this.phase({ ...base, phase: "full", question: FULL, context: { ...context, ...(firstOut && { first_look: firstOut }) }, outputSchema: FULL_SCHEMA }, orgOf);
@@ -383,19 +397,19 @@ export class TriageService {
       }
       const fullOut = full?.record.output;
       const done = this.now();
-      const onset = e.identity === "o2" ? `onset ${utc(e.firingStartedAt)}` : `first posted ${utc(e.firingStartedAt)} · identified from the message text`;
       const rating = { ratingKey: key, ...(traceparent && { ratingTrace: traceparent }) };
+      const onset = { onsetUs: e.firingStartedAt, identity: e.identity };
       let final: Rendered;
       if (fullOut) {
-        const footer = `${full!.record.toolCalls} queries · ${Math.round(full!.record.durationMs / 1000)} s · ${onset}`;
-        final = renderTriage({ out: fullOut, ledger: full!.ledger, alert: e, phase: { kind: "full", at: done }, ...rating, footer });
+        const footer = { ...onset, queries: full!.record.toolCalls, seconds: Math.round(full!.record.durationMs / 1000) };
+        final = renderTriage({ out: fullOut, refs: await this.refs(fullOut, full!.ledger, e.baseUrl), lang, phase: { kind: "full", at: done }, ...rating, footer });
       } else if (firstOut) {
         // The first look stays up, said to be all there is; it can still be rated.
-        const footer = `the full triage didn't finish (${full?.record.reason ?? "not started"}): this is the first look · ${onset}`;
-        final = renderTriage({ out: firstOut, ledger: first!.ledger, alert: e, phase: { kind: "full", at: done }, ...rating, footer });
+        const footer = { ...onset, queries: first!.record.toolCalls, seconds: Math.round(first!.record.durationMs / 1000), unfinished: full?.record.reason ?? "not started" };
+        final = renderTriage({ out: firstOut, refs: await this.refs(firstOut, first!.ledger, e.baseUrl), lang, phase: { kind: "full", at: done }, ...rating, footer });
       } else {
         end.reason = full?.record.reason ?? first?.record.reason ?? "the runs didn't start";
-        final = renderFailed(end.reason);
+        final = renderFailed(end.reason, lang);
       }
       const shown = fullOut ?? firstOut;
       if (shown) {
@@ -428,6 +442,29 @@ export class TriageService {
     } finally {
       endTriageSpan(span, { ...end, threads });
     }
+  }
+
+  /** The reply's language for a thread in `channel` (triage.channelLanguages, else triage.language). */
+  private langOf(channel: string): Lang {
+    return this.o.cfg.triage.channelLanguages[channel] ?? this.o.cfg.triage.language;
+  }
+
+  /**
+   * The cited evidence's links in O2 (shortened when a Shortener is set, else the long ones) and fallback labels.
+   * Shortening runs in parallel and each call is bounded, so a slow O2 delays the reply by seconds at most.
+   */
+  private async refs(out: TriageOutput, ledger: Ledger, baseUrl: string): Promise<Map<string, EvidenceRef>> {
+    const refs = new Map<string, EvidenceRef>();
+    await Promise.all(
+      citedIds(out).map(async (id, i) => {
+        const e = ledger.get(id);
+        if (!e) return;
+        const long = evidenceUrl(e, baseUrl, ledger);
+        const url = long && ((i < MAX_LINKED ? await this.o.shorten?.(e.server, long) : undefined) ?? long);
+        refs.set(id, { ...(url && { url }), fallbackLabel: e.sql ? `SQL · ${e.sql.stream_name}` : e.promql ? "PromQL" : e.tool });
+      }),
+    );
+    return refs;
   }
 
   /** One run with its own ledger; undefined when it couldn't be submitted (queue full, shutting down). */
@@ -486,7 +523,7 @@ export class TriageService {
     this.o.log.info({ record: key, rating, user, channel: where.channel }, "triage rated");
     recordTriageRating({ record: key, sessionId: `triage:${key.slice("triage/".length)}`, rating, user, channel: where.channel, ...(traceparent && { traceparent }) });
     await this.save(`${key}/feedback/${at.getTime()}-${user}.json`, fb);
-    return rating === "up" ? "Thanks, recorded 👍" : "Thanks, recorded 👎. A reply in the thread saying what was wrong helps most.";
+    return ratingThanks(rating, this.langOf(where.channel));
   }
 
   /** Waits for the triages under way (each ends when its runs do: the RunManager drains them). */
