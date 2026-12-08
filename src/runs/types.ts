@@ -108,6 +108,8 @@ export interface RunInput {
   credentialDeadline?: { at: number; minMs: number };
   /** W3C trace context of the caller; the run's trace span is its child when it is sampled. */
   traceparent?: string;
+  /** Which pass of a multi-run task this run is (triage: first_look, full), for its trace span. */
+  phase?: string;
   /** A routine's input (internal API), serialized; in the prompt inside <job_input>. Untrusted. */
   jobInput?: string;
   /**

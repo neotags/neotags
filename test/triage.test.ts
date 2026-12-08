@@ -1,5 +1,7 @@
 import { pino } from "pino";
-import { describe, expect, it } from "vitest";
+import { SpanStatusCode } from "@opentelemetry/api";
+import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trace";
+import { beforeEach, describe, expect, it } from "vitest";
 import { MemoryArtifactStore } from "../src/artifacts/index.js";
 import { loadConfig } from "../src/config/index.js";
 import { MemoryTriageRegistry } from "../src/triage/registry.js";
@@ -12,6 +14,15 @@ import { renderTriage, type Rendered } from "../src/triage/render.js";
 import { recordKey, TRIAGE_COMMAND, TriageService, type TriageCommand, type TriageSlack } from "../src/triage/service.js";
 import { messageText, type SlackMessageLike } from "../src/triage/slack.js";
 import { cleanTitle, parseAlertMessage } from "../src/triage/text.js";
+import { startTelemetry } from "../src/telemetry/index.js";
+
+// The global tracer provider can be set once per process; vitest runs each test file in its own.
+const exporter = new InMemorySpanExporter();
+const telemetry = startTelemetry({ exporter })!;
+const flushed = async (): Promise<ReadableSpan[]> => {
+  await telemetry.flush();
+  return exporter.getFinishedSpans();
+};
 
 const BASE = "https://o2.example.com";
 const payload = (over: Record<string, unknown> = {}) => ({
@@ -244,7 +255,7 @@ describe("TriageService", () => {
 
     // Both runs: source triage, the org's server only, structured output; the full run sees the first look.
     expect(runs.inputs.map((i) => i.source)).toEqual(["triage", "triage"]);
-    expect(runs.inputs[0]).toMatchObject({ mcp: { only: ["o2"] }, budget: { maxSteps: 6, wallClockSec: 150 }, sessionId: `triage:${key.slice(7)}` });
+    expect(runs.inputs[0]).toMatchObject({ mcp: { only: ["o2"] }, budget: { maxSteps: 10, wallClockSec: 150 }, sessionId: `triage:${key.slice(7)}` });
     expect(runs.inputs[0]!.context).toMatchObject({ alert: { name: alert.alertName, org: "default", onset: "2026-12-06T09:36:14.980Z" }, message: expect.stringContaining("is firing") });
     expect(runs.inputs[1]!.context).toMatchObject({ first_look: { verdict: "duplicate" } });
     expect(runs.inputs[1]!.budget).toBeUndefined();
@@ -373,6 +384,88 @@ describe("TriageService", () => {
     expect(JSON.parse((await store.get(listed.keys[0]!))!.body)).toMatchObject({ rating: "down", user: "U1", channel: "C1", messageTs: "1796549800.000100" });
     expect(await t.onRate("jobs/x|up", "U1", { channel: "C1" })).toBeUndefined();
     expect(await t.onRate(`${key}/../jobs|up`, "U1", { channel: "C1" })).toBeUndefined();
+  });
+
+  describe("traces", () => {
+    // Earlier tests' spans may still sit in the batch queue.
+    beforeEach(async () => {
+      await flushed();
+      exporter.reset();
+    });
+    const rootOf = async () => {
+      const spans = await flushed();
+      const roots = spans.filter((s) => s.name === "triage");
+      expect(roots).toHaveLength(1);
+      return { root: roots[0]!, spans };
+    };
+
+    it("puts a triage in one trace: the alert and verdict on its root, both runs and the ratings under it", async () => {
+      const runs = fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]);
+      const { slack, calls } = fakeSlack();
+      const store = new MemoryArtifactStore();
+      const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), store, captureContent: true, log, now: () => at });
+      await t.onAlert(alert);
+      await settle(t);
+      const key = recordKey(alert);
+      const { root } = await rootOf();
+      const { traceId, spanId } = root.spanContext();
+
+      expect(root.parentSpanContext).toBeUndefined();
+      expect(root.attributes).toMatchObject({
+        "gen_ai.agent.name": "triage",
+        "gen_ai.conversation.id": `triage:${key.slice(7)}`,
+        "neotags.triage.record": key,
+        "neotags.triage.identity": "o2",
+        "neotags.triage.requested": false,
+        "neotags.alert.name": "[obs]_CollectorRestarted",
+        "neotags.alert.id": "3N41mN98noPaX3Ie15ZkXSLujKB",
+        "neotags.alert.priority": 3,
+        "neotags.triage.outcome": "triaged",
+        "neotags.triage.first_look.state": "done",
+        "neotags.triage.full.state": "done",
+        "neotags.triage.verdict": "real",
+        "neotags.triage.revision": "revised",
+        "neotags.triage.threads": 1,
+      });
+      expect(root.events.map((e) => e.name)).toEqual(["reply.pending", "reply.first_look", "reply.final"]);
+      expect(String(root.attributes["gen_ai.input.messages"])).toContain("is firing");
+      expect(JSON.parse(JSON.parse(String(root.attributes["gen_ai.output.messages"]))[0].content)).toMatchObject({ verdict: "real" });
+      expect(root.status.code).not.toBe(SpanStatusCode.ERROR);
+
+      // Both runs hang under the root, told apart by phase; the record names the trace.
+      const traceparent = `00-${traceId}-${spanId}-01`;
+      expect(runs.inputs.map((i) => [i.phase, i.traceparent])).toEqual([["first_look", traceparent], ["full", traceparent]]);
+      expect(JSON.parse((await store.get(`${key}/run.json`))!.body).traceId).toBe(traceId);
+
+      // The button carries the traceparent; its click is a span in the same trace.
+      const up = JSON.stringify(calls.at(-1)!.m!.blocks).match(/"value":"([^"]+\|up[^"]*)"/)![1]!;
+      expect(up).toBe(`${key}|up|${traceparent}`);
+      exporter.reset();
+      expect(await t.onRate(up, "U1", { channel: "C1" })).toContain("👍");
+      const [rate] = (await flushed()).filter((s) => s.name === "triage.rate");
+      expect(rate!.spanContext().traceId).toBe(traceId);
+      expect(rate!.parentSpanContext?.spanId).toBe(spanId);
+      expect(rate!.attributes).toMatchObject({ "neotags.triage.record": key, "neotags.triage.rating": "up", "user.id": "U1" });
+    });
+
+    it("marks a triage neither run answered as failed, without content unless it is captured", async () => {
+      const t = new TriageService({ cfg, runs: fakeRuns(["refuse", "refuse"]), slack: fakeSlack().slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+      await t.onAlert(alert);
+      await settle(t);
+      const { root } = await rootOf();
+      expect(root.status).toMatchObject({ code: SpanStatusCode.ERROR, message: "the runs didn't start" });
+      expect(root.attributes["neotags.triage.outcome"]).toBe("failed");
+      expect(root.attributes["neotags.triage.verdict"]).toBeUndefined();
+      expect(root.attributes["gen_ai.input.messages"]).toBeUndefined();
+    });
+
+    it("still records a rating from a button without a traceparent, as its own trace", async () => {
+      const t = new TriageService({ cfg, runs: fakeRuns([]), slack: fakeSlack().slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+      expect(await t.onRate(`${recordKey(alert)}|down`, "U1", { channel: "C1" })).toContain("👎");
+      const [rate] = (await flushed()).filter((s) => s.name === "triage.rate");
+      expect(rate!.parentSpanContext).toBeUndefined();
+      expect(rate!.attributes).toMatchObject({ "neotags.triage.record": recordKey(alert), "neotags.triage.rating": "down" });
+    });
   });
 
   describe("text alerts", () => {

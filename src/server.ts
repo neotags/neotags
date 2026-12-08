@@ -240,6 +240,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled) {
         registry: redis ? new RedisTriageRegistry(redis, log) : new MemoryTriageRegistry(),
         ...(bucket && { store: new S3ArtifactStore({ bucket }) }),
         ...(versions.triage && { version: versions.triage }),
+        captureContent: cfg.telemetry.captureContent,
         log,
       });
       log.info({ channels: cfg.triage.channels, platforms: cfg.triage.platforms }, "triage enabled");

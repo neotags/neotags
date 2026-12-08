@@ -4,6 +4,7 @@ import type { ArtifactStore } from "../artifacts/index.js";
 import type { Config } from "../config/index.js";
 import type { RunManager } from "../runs/index.js";
 import type { RunInput, RunResult } from "../runs/types.js";
+import { endTriageSpan, recordTriageRating, spanTraceId, startTriageSpan, traceparentOf, triageEvent, type TriageSpanOutcome } from "../telemetry/spans.js";
 import { firingKey, parseAlertEvent, type AlertEvent } from "./event.js";
 import { Ledger, type Evidence } from "./ledger.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, type TriageOutput } from "./output.js";
@@ -55,6 +56,8 @@ export interface TriageOptions {
   store?: ArtifactStore;
   /** Agent versions (skill packs) of the triage entry, kept with each record. */
   version?: string;
+  /** Put the alert's context and the answer shown on the triage's root span (telemetry.captureContent). */
+  captureContent?: boolean;
   log: Pick<Logger, "info" | "warn" | "error">;
   now?: () => Date;
 }
@@ -105,7 +108,8 @@ const requestNote = (status: string) =>
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms).unref());
 
-const RATING = /^(triage\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9_-]+-[0-9a-f]{16})\|(up|down)$/;
+// `<record key>|up|down`, then the triage's traceparent on buttons that carry it.
+const RATING = /^(triage\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9_-]+-[0-9a-f]{16})\|(up|down)(?:\|(00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]))?$/;
 
 /**
  * Alert triage (docs/design/006-alert-triage.md, step 1). One triage per firing, however many channels the alert was
@@ -328,64 +332,101 @@ export class TriageService {
 
   private async triage(e: AlertEvent, firing: string, server: string, run: RunOptions): Promise<void> {
     const key = recordKey(e, firing);
-    await this.show(firing, 1, renderPending());
-    this.o.log.info({ channel: e.channel, ts: e.ts, alert: e.alertName, identity: e.identity, firing, record: key }, "triage started");
-    const message = run.message ?? (await this.o.slack.message(e.channel, e.ts).then((m) => (m ? messageText(m) : undefined), () => undefined));
-    const at = (us: number) => new Date(Math.floor(us / 1000)).toISOString();
-    const alert =
-      e.identity === "o2"
-        ? { name: e.alertName, id: e.alertId, org: e.org, status: e.status, group_labels: e.groupLabels, priority: e.priority, onset: at(e.firingStartedAt), o2_base_url: e.baseUrl }
-        : { name: e.alertName, identity: "text", org: e.org, first_posted_at: at(e.firingStartedAt), posted_at: at(Math.round(Number(e.ts) * 1e6)), o2_base_url: e.baseUrl };
-    const context: Record<string, unknown> = { alert, ...(message && { message: message.slice(0, MESSAGE_CHARS) }) };
-    const notes = [
-      ...NOTES,
-      ...(e.identity === "text" ? [TEXT_NOTE] : []),
-      ...(run.requested ? [requestNote(e.status)] : []),
-      `The alert's org is ${e.org}; query it with the ${server}__ tools.`,
-    ];
-    const base = { source: "triage" as const, sessionId: `triage:${key.slice("triage/".length)}`, notes, mcp: { only: [server] } };
-    const orgOf = (s: string) => (s === server ? e.org : undefined);
-    const started = this.now();
-    const phases: Record<string, PhaseRecord> = {};
-
-    const first = await this.phase({ ...base, question: FIRST_LOOK, context, outputSchema: FIRST_LOOK_SCHEMA, budget: this.o.cfg.triage.firstLook }, orgOf);
-    if (first) phases.firstLook = first.record;
-    const firstOut = first?.record.output;
-    await this.show(firing, 2, firstOut ? renderTriage({ out: firstOut, ledger: first!.ledger, alert: e, phase: { kind: "first_look" } }) : renderNoFirstLook());
-
-    const full = await this.phase({ ...base, question: FULL, context: { ...context, ...(firstOut && { first_look: firstOut }) }, outputSchema: FULL_SCHEMA }, orgOf);
-    if (full) phases.full = full.record;
-    const fullOut = full?.record.output;
-    const done = this.now();
-    const onset = e.identity === "o2" ? `onset ${utc(e.firingStartedAt)}` : `first posted ${utc(e.firingStartedAt)} · identified from the message text`;
-    let final: Rendered;
-    if (fullOut) {
-      const footer = `${full!.record.toolCalls} queries · ${Math.round(full!.record.durationMs / 1000)} s · ${onset}`;
-      final = renderTriage({ out: fullOut, ledger: full!.ledger, alert: e, phase: { kind: "full", at: done }, ratingKey: key, footer });
-    } else if (firstOut) {
-      // The first look stays up, said to be all there is; it can still be rated.
-      const footer = `the full triage didn't finish (${full?.record.reason ?? "not started"}): this is the first look · ${onset}`;
-      final = renderTriage({ out: firstOut, ledger: first!.ledger, alert: e, phase: { kind: "full", at: done }, ratingKey: key, footer });
-    } else {
-      final = renderFailed(full?.record.reason ?? first?.record.reason ?? "the runs didn't start");
-    }
-    await this.show(firing, 3, final);
-
-    const threads = await this.o.registry.threads(firing);
-    await this.save(`${key}/run.json`, {
-      v: 1,
-      alert: e,
+    const sessionId = `triage:${key.slice("triage/".length)}`;
+    const span = startTriageSpan({
+      record: key,
       firing,
-      threads,
-      startedAt: started.toISOString(),
-      endedAt: this.now().toISOString(),
-      ...(this.o.version && { version: this.o.version }),
-      phases,
+      sessionId,
+      alert: { name: e.alertName, id: e.alertId, org: e.org, status: e.status, priority: e.priority, identity: e.identity, baseUrl: e.baseUrl },
+      requested: run.requested ?? false,
+      channel: e.channel,
     });
-    this.o.log.info(
-      { firing, record: key, threads: threads.length, firstLook: first?.record.state, full: full?.record.state, verdict: (fullOut ?? firstOut)?.verdict },
-      "triage done",
-    );
+    const traceparent = traceparentOf(span);
+    const end: Omit<TriageSpanOutcome, "threads"> = { outcome: "failed", phases: {}, input: "", captureContent: this.o.captureContent ?? false };
+    let threads = 0;
+    try {
+      await this.show(firing, 1, renderPending());
+      triageEvent(span, "reply.pending");
+      this.o.log.info({ channel: e.channel, ts: e.ts, alert: e.alertName, identity: e.identity, firing, record: key }, "triage started");
+      const message = run.message ?? (await this.o.slack.message(e.channel, e.ts).then((m) => (m ? messageText(m) : undefined), () => undefined));
+      const at = (us: number) => new Date(Math.floor(us / 1000)).toISOString();
+      const alert =
+        e.identity === "o2"
+          ? { name: e.alertName, id: e.alertId, org: e.org, status: e.status, group_labels: e.groupLabels, priority: e.priority, onset: at(e.firingStartedAt), o2_base_url: e.baseUrl }
+          : { name: e.alertName, identity: "text", org: e.org, first_posted_at: at(e.firingStartedAt), posted_at: at(Math.round(Number(e.ts) * 1e6)), o2_base_url: e.baseUrl };
+      const context: Record<string, unknown> = { alert, ...(message && { message: message.slice(0, MESSAGE_CHARS) }) };
+      end.input = JSON.stringify(context);
+      const notes = [
+        ...NOTES,
+        ...(e.identity === "text" ? [TEXT_NOTE] : []),
+        ...(run.requested ? [requestNote(e.status)] : []),
+        `The alert's org is ${e.org}; query it with the ${server}__ tools.`,
+      ];
+      const base = { source: "triage" as const, sessionId, notes, mcp: { only: [server] }, ...(traceparent && { traceparent }) };
+      const orgOf = (s: string) => (s === server ? e.org : undefined);
+      const started = this.now();
+      const phases: Record<string, PhaseRecord> = {};
+
+      const first = await this.phase({ ...base, phase: "first_look", question: FIRST_LOOK, context, outputSchema: FIRST_LOOK_SCHEMA, budget: this.o.cfg.triage.firstLook }, orgOf);
+      if (first) {
+        phases.firstLook = first.record;
+        end.phases.first_look = first.record.state;
+      }
+      const firstOut = first?.record.output;
+      await this.show(firing, 2, firstOut ? renderTriage({ out: firstOut, ledger: first!.ledger, alert: e, phase: { kind: "first_look" } }) : renderNoFirstLook());
+      triageEvent(span, "reply.first_look", { "neotags.triage.shown": firstOut ? "first_look" : "none" });
+
+      const full = await this.phase({ ...base, phase: "full", question: FULL, context: { ...context, ...(firstOut && { first_look: firstOut }) }, outputSchema: FULL_SCHEMA }, orgOf);
+      if (full) {
+        phases.full = full.record;
+        end.phases.full = full.record.state;
+      }
+      const fullOut = full?.record.output;
+      const done = this.now();
+      const onset = e.identity === "o2" ? `onset ${utc(e.firingStartedAt)}` : `first posted ${utc(e.firingStartedAt)} · identified from the message text`;
+      const rating = { ratingKey: key, ...(traceparent && { ratingTrace: traceparent }) };
+      let final: Rendered;
+      if (fullOut) {
+        const footer = `${full!.record.toolCalls} queries · ${Math.round(full!.record.durationMs / 1000)} s · ${onset}`;
+        final = renderTriage({ out: fullOut, ledger: full!.ledger, alert: e, phase: { kind: "full", at: done }, ...rating, footer });
+      } else if (firstOut) {
+        // The first look stays up, said to be all there is; it can still be rated.
+        const footer = `the full triage didn't finish (${full?.record.reason ?? "not started"}): this is the first look · ${onset}`;
+        final = renderTriage({ out: firstOut, ledger: first!.ledger, alert: e, phase: { kind: "full", at: done }, ...rating, footer });
+      } else {
+        end.reason = full?.record.reason ?? first?.record.reason ?? "the runs didn't start";
+        final = renderFailed(end.reason);
+      }
+      const shown = fullOut ?? firstOut;
+      if (shown) {
+        end.outcome = fullOut ? "triaged" : "first_look_only";
+        end.answer = JSON.stringify(shown);
+        end.result = { verdict: shown.verdict, confidence: shown.confidence, urgency: shown.urgency, ...(shown.revision && { revision: shown.revision }) };
+      }
+      await this.show(firing, 3, final);
+      triageEvent(span, "reply.final", { "neotags.triage.outcome": end.outcome });
+
+      const all = await this.o.registry.threads(firing);
+      threads = all.length;
+      const traceId = spanTraceId(span);
+      await this.save(`${key}/run.json`, {
+        v: 1,
+        alert: e,
+        firing,
+        threads: all,
+        startedAt: started.toISOString(),
+        endedAt: this.now().toISOString(),
+        ...(this.o.version && { version: this.o.version }),
+        ...(traceId && { traceId }),
+        phases,
+      });
+      this.o.log.info({ firing, record: key, threads, firstLook: first?.record.state, full: full?.record.state, verdict: shown?.verdict, traceId }, "triage done");
+    } catch (err) {
+      end.reason = (err as Error).message;
+      throw err;
+    } finally {
+      endTriageSpan(span, { ...end, threads });
+    }
   }
 
   /** One run with its own ledger; undefined when it couldn't be submitted (queue full, shutting down). */
@@ -430,17 +471,19 @@ export class TriageService {
   }
 
   /**
-   * A rating button: `value` is `<record key>|up` or `|down`, the same in every thread of a firing. Stored next to the
-   * run record, one object per click with the thread it came from (the last one per user counts), and logged. Returns
-   * what the clicker is told, or undefined for a value that isn't a triage rating.
+   * A rating button: `value` is `<record key>|up` or `|down`, the same in every thread of a firing, then the triage's
+   * traceparent. Stored next to the run record, one object per click with the thread it came from (the last one per
+   * user counts), logged, and traced as `triage.rate` in the triage's trace. Returns what the clicker is told, or
+   * undefined for a value that isn't a triage rating.
    */
   async onRate(value: string, user: string, where: { channel: string; messageTs?: string }): Promise<string | undefined> {
     const m = RATING.exec(value);
     if (!m) return undefined;
-    const [, key, rating] = m;
+    const [, key, rating, traceparent] = m as unknown as [string, string, "up" | "down", string | undefined];
     const at = this.now();
     const fb = { v: 1, rating, user, at: at.toISOString(), channel: where.channel, ...(where.messageTs && { messageTs: where.messageTs }) };
     this.o.log.info({ record: key, rating, user, channel: where.channel }, "triage rated");
+    recordTriageRating({ record: key, sessionId: `triage:${key.slice("triage/".length)}`, rating, user, channel: where.channel, ...(traceparent && { traceparent }) });
     await this.save(`${key}/feedback/${at.getTime()}-${user}.json`, fb);
     return rating === "up" ? "Thanks, recorded 👍" : "Thanks, recorded 👎. A reply in the thread saying what was wrong helps most.";
   }

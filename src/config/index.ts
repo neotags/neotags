@@ -407,7 +407,7 @@ const fileSchema = z.object({
       // The first look: a short run, posted as soon as it ends; the full run then replaces it in the same reply.
       firstLook: z
         .object({
-          maxSteps: z.number().int().positive().default(6),
+          maxSteps: z.number().int().positive().default(10),
           wallClockSec: z.number().positive().default(150),
         })
         .prefault({}),

@@ -175,7 +175,7 @@ describe("traces with content", () => {
     await llm.chat([{ role: "system", content: "sys" }, { role: "user", content: "hi" }]);
     const [span] = (await flushed()).filter((s) => s.name === "chat m1");
     expect(messages(span!, "input")).toEqual([{ role: "system", content: "sys" }, { role: "user", content: "hi" }]);
-    expect(messages(span!, "output")).toEqual([{ role: "assistant", content: "ok", finish_reason: "stop" }]);
+    expect(messages(span!, "output")).toEqual([{ role: "assistant", content: "ok", parts: [{ type: "text", content: "ok" }], finish_reason: "stop" }]);
     expect(Object.keys(span!.attributes).some((k) => k.startsWith("gen_ai.prompt.") || k.startsWith("gen_ai.completion."))).toBe(false);
   });
 
@@ -190,7 +190,7 @@ describe("traces with content", () => {
     expect(s!.droppedAttributesCount).toBe(0);
     expect(messages(s!, "input")).toHaveLength(121);
     expect(messages(s!, "input").at(-1)).toEqual({ role: "assistant", content: "turn 119" });
-    expect(messages(s!, "output")).toEqual([{ role: "assistant", content: "ok", finish_reason: "stop" }]);
+    expect(messages(s!, "output")).toEqual([{ role: "assistant", content: "ok", parts: [{ type: "text", content: "ok" }], finish_reason: "stop" }]);
     expect(s!.attributes).toMatchObject({ "gen_ai.usage.input_tokens": 30, "gen_ai.usage.output_tokens": 7, "gen_ai.response.finish_reasons": ["stop"] });
   });
 
@@ -280,8 +280,32 @@ describe("agent traces", () => {
       "gen_ai.usage.input_tokens": 30,
     });
     expect(messages(span!, "input")).toEqual([{ role: "user", content: "why is disk full?" }]);
-    expect(messages(span!, "output")).toEqual([{ role: "assistant", content: 'search({"q":"disk"})', finish_reason: "tool_calls" }]);
+    expect(messages(span!, "output")).toEqual([
+      { role: "assistant", content: 'search({"q":"disk"})', parts: [{ type: "tool_call", id: "1", name: "search", arguments: '{"q":"disk"}' }], finish_reason: "tool_calls" },
+    ]);
     expect(span!.attributes["neotags.llm.attempt"]).toBeUndefined();
+  });
+
+  // An eval reads each round's thinking, not only what the model said; reasoning is content, redacted like it.
+  it("records the reply's reasoning, text and tool calls as parts, in order", async () => {
+    const reply = msg({
+      content: [
+        { type: "thinking", thinking: "the token is password=hunter2, check disk" },
+        { type: "text", text: "Checking." },
+        { type: "toolCall", id: "7", name: "search", arguments: { q: "disk" } },
+      ],
+      stopReason: "toolUse",
+    });
+    const span = startChatSpan({ model: "m1", messages: [], captureContent: true });
+    endChatSpan(span, { msg: reply, captureContent: true });
+    const [s] = (await flushed()).filter((x) => x.name === "chat m1");
+    expect(messages(s!, "output")[0]!.parts).toEqual([
+      { type: "reasoning", content: "the token is password=[REDACTED], check disk" },
+      { type: "text", content: "Checking." },
+      { type: "tool_call", id: "7", name: "search", arguments: '{"q":"disk"}' },
+    ]);
+    expect(messages(s!, "output")[0]!.content).toBe('Checking.\nsearch({"q":"disk"})');
+    expect(s!.attributes["neotags.llm.thinking_chars"]).toBe(41);
   });
 });
 
