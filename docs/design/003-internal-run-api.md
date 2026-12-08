@@ -187,6 +187,6 @@ The agent port (`o2Gateway.port`, 3001) serves `GET /metrics` in the Prometheus 
 | `neotags_draining` | gauge | | 1 from SIGTERM until exit |
 | `neotags_shared_state_errors_total` | counter | `op` (`dedupe` \| `session_lock`) | shared-state (Redis) errors the Pod fell back on (004 §4); 0 without `redis` |
 
-On SIGTERM the port keeps listening until the drain ends, so the drain shows on `/metrics`: `/metrics` and `/healthz` answer as before, every other path that has a route gets `503` `{"detail": {"code": "shutting_down", ...}}` with `Retry-After: 5`, and requests already open go on until their runs finish. Idle connections are closed and every response carries `Connection: close`, so a client's connection pool moves to a live Pod. `fire` treats the 503 as the bot being down and submits again.
+On SIGTERM the port keeps listening until the drain ends, so the drain shows on `/metrics`: `/metrics` and `/healthz` answer as before, every other path that has a route gets `503` `{"detail": {"code": "shutting_down", ...}}` with `Retry-After: 5`, and requests already open go on until their runs finish. Idle connections are closed, and every connection is closed when its response ends, also for a request open before the drain (whose headers went out without `Connection: close`), so a client's next request opens a new connection, to a live Pod. `fire` treats the 503 as the bot being down and submits again.
 
 A Pod that stays full shows as `max(neotags_runs{pool="agent", state="queued"}) > 0` over several minutes.
