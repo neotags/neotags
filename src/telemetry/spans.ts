@@ -680,6 +680,8 @@ export interface TriageSpanOutcome {
   threads: number;
   result?: { verdict: string; confidence: string; urgency: string; revision?: string };
   reason?: string;
+  /** The triage itself threw (Slack, the registry): an error span whatever the runs answered. */
+  error?: string;
   /** The context both runs got and the answer shown, as JSON; recorded only with captureContent. */
   input: string;
   answer?: string;
@@ -704,7 +706,8 @@ export function endTriageSpan(span: Span, o: TriageSpanOutcome): void {
         span.setAttribute("gen_ai.input.messages", messagesAttr([{ role: "user", content: recorded(o.input) }]));
         if (o.answer) span.setAttribute("gen_ai.output.messages", messagesAttr([{ role: "assistant", content: recorded(o.answer) }]));
       }
-      if (o.outcome === "failed") fail(span, o.reason ?? "triage failed", "triage_failed");
+      if (o.error) fail(span, o.error, "error");
+      else if (o.outcome === "failed") fail(span, o.reason ?? "triage failed", "triage_failed");
     } finally {
       span.end();
     }

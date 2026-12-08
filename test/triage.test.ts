@@ -459,6 +459,22 @@ describe("TriageService", () => {
       expect(root.attributes["gen_ai.input.messages"]).toBeUndefined();
     });
 
+    it("marks a triage that broke after its runs answered as an error, keeping the verdict", async () => {
+      // The final reply can't be published: the registry (Redis) fails.
+      class Broken extends MemoryTriageRegistry {
+        override async publish(firing: string, s: Parameters<MemoryTriageRegistry["publish"]>[1]) {
+          if (s.seq === 3) throw new Error("registry down");
+          return super.publish(firing, s);
+        }
+      }
+      const t = new TriageService({ cfg, runs: fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]), slack: fakeSlack().slack, registry: new Broken(), log, now: () => at });
+      await t.onAlert(alert);
+      await settle(t);
+      const { root } = await rootOf();
+      expect(root.status).toMatchObject({ code: SpanStatusCode.ERROR, message: "registry down" });
+      expect(root.attributes).toMatchObject({ "neotags.triage.outcome": "triaged", "neotags.triage.verdict": "real", "error.type": "error" });
+    });
+
     it("still records a rating from a button without a traceparent, as its own trace", async () => {
       const t = new TriageService({ cfg, runs: fakeRuns([]), slack: fakeSlack().slack, registry: new MemoryTriageRegistry(), log, now: () => at });
       expect(await t.onRate(`${recordKey(alert)}|down`, "U1", { channel: "C1" })).toContain("👎");

@@ -422,7 +422,7 @@ export class TriageService {
       });
       this.o.log.info({ firing, record: key, threads, firstLook: first?.record.state, full: full?.record.state, verdict: shown?.verdict, traceId }, "triage done");
     } catch (err) {
-      end.reason = (err as Error).message;
+      end.error = err instanceof Error ? err.message : String(err);
       throw err;
     } finally {
       endTriageSpan(span, { ...end, threads });
