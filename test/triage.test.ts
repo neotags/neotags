@@ -9,7 +9,8 @@ import type { RunHandle, SubmitResult } from "../src/runs/manager.js";
 import type { RunInput, RunObserver, RunResult } from "../src/runs/types.js";
 import { parseAlertEvent, type AlertEvent } from "../src/triage/event.js";
 import { Ledger, logsLink } from "../src/triage/ledger.js";
-import type { TriageOutput } from "../src/triage/output.js";
+import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, SHOWN_ACTIONS, SHOWN_CHARS, SHOWN_EVIDENCE, type TriageOutput } from "../src/triage/output.js";
+import { outputValidator } from "../src/runs/output.js";
 import { renderTriage, type Rendered } from "../src/triage/render.js";
 import { recordKey, TRIAGE_COMMAND, TriageService, type TriageCommand, type TriageSlack } from "../src/triage/service.js";
 import { messageText, type SlackMessageLike } from "../src/triage/slack.js";
@@ -137,6 +138,41 @@ describe("renderTriage", () => {
     expect(t).toContain("updated 09:41 UTC · first look kept");
     expect(t).toContain('"value":"triage/2026-12-06/C1-1796549775173209|up"');
     expect(t).toContain('"action_id":"triage.rate.down"');
+  });
+
+  it("shows each field only up to its length and the first evidence lines and actions", () => {
+    const long = out({
+      rule: `${"r".repeat(SHOWN_CHARS.rule)}TAIL`,
+      evidence: Array.from({ length: SHOWN_EVIDENCE + 1 }, (_, i) => ({ id: `E${i + 1}`, finding: `finding ${i + 1}` })),
+      next_actions: Array.from({ length: SHOWN_ACTIONS + 1 }, (_, i) => ({ action: `action ${i + 1}`, who: "owners" })),
+    });
+    const t = blockText(renderTriage({ out: long, ledger: new Ledger(() => undefined), alert, phase: { kind: "first_look" } }));
+    expect(t).toContain(`${"r".repeat(SHOWN_CHARS.rule - 1)}…`);
+    expect(t).not.toContain("TAIL");
+    expect(t).toContain(`finding ${SHOWN_EVIDENCE}`);
+    expect(t).not.toContain(`finding ${SHOWN_EVIDENCE + 1}`);
+    expect(t).toContain(`action ${SHOWN_ACTIONS}`);
+    expect(t).not.toContain(`action ${SHOWN_ACTIONS + 1}`);
+  });
+});
+
+describe("triage output schema", () => {
+  // A sound answer must not be lost to a length the model can't count: two prod runs failed on fields a few
+  // characters over their caps. Only what code relies on rejects a submit.
+  it("accepts any length and count of text and items, and rejects what code relies on", () => {
+    const full = outputValidator(FULL_SCHEMA);
+    const long = out({
+      revision: "kept",
+      rule: "x".repeat(5000),
+      evidence: Array.from({ length: 9 }, (_, i) => ({ id: `E${i + 1}`, finding: "y".repeat(2000) })),
+      next_actions: Array.from({ length: 9 }, () => ({ action: "z".repeat(2000), who: "owners" })),
+    });
+    expect(full(long)).toBe(true);
+    expect(outputValidator(FIRST_LOOK_SCHEMA)(out())).toBe(true);
+    expect(full(out())).toBe(false); // no revision
+    expect(full({ ...long, verdict: "maybe" })).toBe(false);
+    expect(full({ ...long, evidence: [{ id: "first", finding: "f" }] })).toBe(false);
+    expect(full({ ...long, rule: "" })).toBe(false);
   });
 });
 
@@ -473,6 +509,15 @@ describe("TriageService", () => {
       const { root } = await rootOf();
       expect(root.status).toMatchObject({ code: SpanStatusCode.ERROR, message: "registry down" });
       expect(root.attributes).toMatchObject({ "neotags.triage.outcome": "triaged", "neotags.triage.verdict": "real", "error.type": "error" });
+    });
+
+    it("gives a first look shown alone no revision, even when its output has one", async () => {
+      const t = new TriageService({ cfg, runs: fakeRuns([{ output: out({ revision: "kept" }) }, "refuse"]), slack: fakeSlack().slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+      await t.onAlert(alert);
+      await settle(t);
+      const { root } = await rootOf();
+      expect(root.attributes).toMatchObject({ "neotags.triage.outcome": "first_look_only", "neotags.triage.verdict": "duplicate" });
+      expect(root.attributes["neotags.triage.revision"]).toBeUndefined();
     });
 
     it("still records a rating from a button without a traceparent, as its own trace", async () => {

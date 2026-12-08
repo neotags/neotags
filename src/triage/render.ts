@@ -1,6 +1,6 @@
 import type { AlertEvent } from "./event.js";
 import { logsLink, type Evidence, type Ledger } from "./ledger.js";
-import type { TriageOutput } from "./output.js";
+import { SHOWN_ACTIONS, SHOWN_CHARS, SHOWN_EVIDENCE, type TriageOutput } from "./output.js";
 
 /** Button action of a rating; its value is `<record key>|up` or `<record key>|down`. Not `<skill>:<action>`. */
 export const RATE_ACTION = "triage.rate";
@@ -86,15 +86,18 @@ export function renderPending(): Rendered {
  */
 export function renderTriage(o: { out: TriageOutput; ledger: Ledger; alert: AlertEvent; phase: Phase; ratingKey?: string; ratingTrace?: string; footer?: string }): Rendered {
   const { out, ledger, alert, phase } = o;
-  const verdict = `*${VERDICT[out.verdict]}* (confidence ${out.confidence}) · ${URGENCY[out.urgency]} · ${esc(out.state)}`;
-  const blocks: unknown[] = [context(status(phase, out)), section(`${verdict}\n${esc(out.reason)}${out.duplicate_of ? `\nDuplicate of: ${esc(out.duplicate_of)}` : ""}`)];
-  blocks.push(section(`*Cause*: ${esc(out.cause)}\n*Impact*: ${esc(out.impact)}\n*Rule*: ${esc(out.rule)}`));
+  // Each field as much as the reply shows of it (the output itself is never cut), escaped.
+  const f = (field: keyof typeof SHOWN_CHARS, s: string) => esc(cut(s, SHOWN_CHARS[field]));
+  const verdict = `*${VERDICT[out.verdict]}* (confidence ${out.confidence}) · ${URGENCY[out.urgency]} · ${f("state", out.state)}`;
+  const blocks: unknown[] = [context(status(phase, out)), section(`${verdict}\n${f("reason", out.reason)}${out.duplicate_of ? `\nDuplicate of: ${f("duplicate_of", out.duplicate_of)}` : ""}`)];
+  blocks.push(section(`*Cause*: ${f("cause", out.cause)}\n*Impact*: ${f("impact", out.impact)}\n*Rule*: ${f("rule", out.rule)}`));
   if (out.evidence.length) {
     blocks.push(section("*Evidence*"));
-    for (const ev of out.evidence) blocks.push(section(evidenceLine(ledger.get(ev.id), ev.id, ev.finding, alert.baseUrl)));
+    for (const ev of out.evidence.slice(0, SHOWN_EVIDENCE)) blocks.push(section(evidenceLine(ledger.get(ev.id), ev.id, cut(ev.finding, SHOWN_CHARS.finding), alert.baseUrl)));
   }
-  if (out.next_actions.length) blocks.push(section(`*Next actions*\n${out.next_actions.map((a) => `• ${esc(a.action)} (${esc(a.who)})`).join("\n")}`));
-  if (out.not_checked) blocks.push(section(`*Not checked*: ${esc(out.not_checked)}`));
+  const actions = out.next_actions.slice(0, SHOWN_ACTIONS);
+  if (actions.length) blocks.push(section(`*Next actions*\n${actions.map((a) => `• ${f("action", a.action)} (${f("who", a.who)})`).join("\n")}`));
+  if (out.not_checked) blocks.push(section(`*Not checked*: ${f("not_checked", out.not_checked)}`));
   if (o.footer) blocks.push(context(o.footer));
   if (o.ratingKey && phase.kind === "full") {
     const value = (r: "up" | "down") => `${o.ratingKey}|${r}${o.ratingTrace ? `|${o.ratingTrace}` : ""}`;
