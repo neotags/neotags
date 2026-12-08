@@ -206,6 +206,15 @@ describe("renderTriage", () => {
   it("finds every cited id in order, then the listed ones", () => {
     expect(citedIds(out({ rule: "see [E4, E2]", actions: [{ action: "check （E7）", who: "x" }] }))).toEqual(["E1", "E9", "E4", "E2", "E7"]);
   });
+
+  // Unshortened links can be ~300 characters each: a section full of them would pass Slack's 3000 and be cut mid-link.
+  it("falls back to plain [n] markers when inline links would take a section past Slack's limit", () => {
+    const long = new Map(Array.from({ length: 8 }, (_, i) => [`E${i + 1}`, { url: `https://o2.example.com/web/logs?q=${String(i).repeat(260)}`, fallbackLabel: "SQL" }]));
+    const cites = "[E1][E2][E3][E4][E5][E6][E7][E8]";
+    const many = out({ problem: `p ${cites}`, cause: `c ${cites}`, impact: `i ${cites}`, evidence: [] });
+    const lines = (renderTriage({ out: many, refs: long, lang: "en", phase: FULL_AT }).blocks[2] as { text: { text: string } }).text.text;
+    expect(lines).toBe(`*Problem*: p [1][2][3][4][5][6][7][8]\n*Cause*: c [1][2][3][4][5][6][7][8]\n*Impact*: i [1][2][3][4][5][6][7][8]`);
+  });
 });
 
 describe("evidence links", () => {

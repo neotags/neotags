@@ -382,7 +382,7 @@ const fileSchema = z.object({
       // started in has its own in `channelLanguages` (channel id -> language). One triage has one language: threads of
       // the same firing in other channels show the same reply.
       language: z.enum(["en", "zh"]).default("en"),
-      channelLanguages: z.record(z.string().min(1), z.enum(["en", "zh"])).default({}),
+      channelLanguages: z.record(z.string().min(1), z.enum(["en", "zh"])).prefault({}),
       // The O2 platforms whose alerts are triaged, by the base URL their alerts carry (the platform's web URL), each
       // with its orgs: O2 org identifier -> the MCP server that queries it. An alert from another platform, or of an
       // org its platform doesn't list, is ignored: its data isn't reachable. The run gets only that org's server.

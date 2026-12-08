@@ -142,15 +142,15 @@ class Citations {
     return i + 1;
   }
 
-  /** `s` cut to `n` characters, escaped, with its citations as numbered links. */
-  text(s: string, n: number): string {
+  /** `s` cut to `n` characters, escaped, with its citations as numbered links (`inline`) or plain `[n]` markers. */
+  text(s: string, n: number, inline = true): string {
     return esc(cut(s, n)).replace(CITATION, (_m, ids: string) =>
       (ids.match(/E\d+/g) ?? [])
         .map((id) => {
           const k = this.number(id);
           if (k === undefined || k > SHOWN_EVIDENCE) return "";
           const url = this.refs.get(id)!.url;
-          return url && url.length <= INLINE_URL_CHARS ? `<${url}|[${k}]>` : `[${k}]`;
+          return inline && url && url.length <= INLINE_URL_CHARS ? `<${url}|[${k}]>` : `[${k}]`;
         })
         .join(""),
     );
@@ -160,6 +160,15 @@ class Citations {
   include(ids: string[]): void {
     for (const id of ids) this.number(id);
   }
+}
+
+/**
+ * A section whose citations are links, unless the links would take it past Slack's limit: then plain `[n]` markers
+ * (the references keep the links), never a cut through a link.
+ */
+function linked(build: (inline: boolean) => string) {
+  const t = build(true);
+  return section(t.length <= SECTION_CHARS ? t : build(false));
 }
 
 /** Plain text of a field for the notification line: citations dropped. */
@@ -197,23 +206,29 @@ export function renderTriage(o: {
   const status =
     phase.kind === "first_look" ? L.firstLook : phase.kind === "first_look_failed" ? L.noFirstLook : L.updated(`${pad(phase.at.getUTCHours())}:${pad(phase.at.getUTCMinutes())}`, out.revision);
   const badge = [L.verdict[out.verdict], L.urgency[out.urgency], L.confidence(out.confidence), esc(cut(out.state, SHOWN_CHARS.state))].join(" · ");
-  const head = [badge, c.text(out.summary, SHOWN_CHARS.summary)];
-  if (out.duplicate_of) head.push(`${L.duplicateOf}: ${esc(cut(out.duplicate_of, SHOWN_CHARS.duplicate_of))}`);
-  const blocks: unknown[] = [context(status), section(head.join("\n"))];
+  const head = (inline: boolean) => {
+    const h = [badge, c.text(out.summary, SHOWN_CHARS.summary, inline)];
+    if (out.duplicate_of) h.push(`${L.duplicateOf}: ${esc(cut(out.duplicate_of, SHOWN_CHARS.duplicate_of))}`);
+    return h.join("\n");
+  };
+  const blocks: unknown[] = [context(status), linked(head)];
 
   const sep = o.lang === "zh" ? "：" : ": ";
-  const line = (label: string, s: string, n: number) => `*${label}*${sep}${c.text(s, n)}`;
-  const lines = [line(L.problem, out.problem, SHOWN_CHARS.problem)];
-  if (full) {
-    lines.push(line(L.cause, out.cause, SHOWN_CHARS.cause), line(L.impact, out.impact, SHOWN_CHARS.impact));
-    if (out.rule) lines.push(line(L.rule, out.rule, SHOWN_CHARS.rule));
-  }
-  blocks.push(section(lines.join("\n")));
+  const lines = (inline: boolean) => {
+    const line = (label: string, s: string, n: number) => `*${label}*${sep}${c.text(s, n, inline)}`;
+    const ls = [line(L.problem, out.problem, SHOWN_CHARS.problem)];
+    if (full) {
+      ls.push(line(L.cause, out.cause, SHOWN_CHARS.cause), line(L.impact, out.impact, SHOWN_CHARS.impact));
+      if (out.rule) ls.push(line(L.rule, out.rule, SHOWN_CHARS.rule));
+    }
+    return ls.join("\n");
+  };
+  blocks.push(linked(lines));
 
   const actions = full ? out.actions.slice(0, SHOWN_ACTIONS) : [];
   if (actions.length) {
     const who = (w: string) => (o.lang === "zh" ? `（${esc(cut(w, SHOWN_CHARS.who))}）` : ` (${esc(cut(w, SHOWN_CHARS.who))})`);
-    blocks.push(section(`*${L.actions}*\n${actions.map((a) => `• ${c.text(a.action, SHOWN_CHARS.action)}${who(a.who)}`).join("\n")}`));
+    blocks.push(linked((inline) => `*${L.actions}*\n${actions.map((a) => `• ${c.text(a.action, SHOWN_CHARS.action, inline)}${who(a.who)}`).join("\n")}`));
   }
 
   c.include(out.evidence.map((e) => e.id));
