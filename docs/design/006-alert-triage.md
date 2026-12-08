@@ -353,6 +353,6 @@ What step 1 implements, and where it differs from §2 to §7:
   `telemetry.captureContent` the root also has the alert context the runs got and the answer shown.
 - **Run record**: `triage/<YYYY-MM-DD>/<alert id>-<hash>/run.json` in `artifacts.s3` (the firing's start day and a
   hash of the firing key, so every Pod and thread names the same record): the alert event, the threads and their
-  replies, the skill packs' versions, the triage's trace id, each run's id, trace id, state, timing, output and
-  evidence (output capped at 4000 characters). Without a bucket, records and ratings are only logged. A bucket
-  policy that allows only `jobs/` must allow `triage/` too.
+  replies, the skill packs' versions, the triage's trace id, each run's id, trace id, state, timing, its whole
+  output and its evidence (each evidence entry's tool output capped at 4000 characters). Without a bucket, records
+  and ratings are only logged. A bucket policy that allows only `jobs/` must allow `triage/` too.
