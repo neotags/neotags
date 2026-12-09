@@ -696,7 +696,8 @@ export function endTriageSpan(span: Span, o: TriageSpanOutcome): void {
       span.setAttributes({
         "neotags.triage.outcome": o.outcome,
         "neotags.triage.threads": o.threads,
-        ...(o.groupKeys && { "neotags.triage.groups": o.groupKeys.length, "neotags.triage.group_keys": o.groupKeys }),
+        // The count is the whole burst; the keys, the first 100 of it, so a storm can't grow one attribute unbounded.
+        ...(o.groupKeys && { "neotags.triage.groups": o.groupKeys.length, "neotags.triage.group_keys": o.groupKeys.slice(0, 100) }),
         ...Object.fromEntries(Object.entries(o.phases).map(([phase, state]) => [`neotags.triage.${phase}.state`, state])),
         ...(o.result && {
           "neotags.triage.verdict": o.result.verdict,

@@ -418,9 +418,9 @@ const fileSchema = z.object({
         .prefault({}),
       // An alert storm: one multi-dimensional O2 alert posts one message per firing group, often dozens within
       // seconds. The first firing of an alert claims a burst for `windowSec`; the alert's later firings in it join
-      // the burst instead of starting their own triage. The first firing's triage waits until no group has joined
-      // for `quietSec` (at most `windowSec`), then analyses every group in one run pair; the other groups' threads
-      // get a short reply linking to it.
+      // the burst instead of starting their own triage, until the burst's full run starts. The first firing's triage
+      // waits until no group has joined for `quietSec` (at most `windowSec`), then analyses every group in one run
+      // pair; the other groups' threads get a short reply linking to it.
       burst: z
         .object({
           enabled: z.boolean().default(true),

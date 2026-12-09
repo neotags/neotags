@@ -48,8 +48,11 @@ export function messageText(m: SlackMessageLike): string {
 export const CHANNEL_GAP_MS = 1000;
 
 /**
- * Triage's Slack, with its posts and edits spaced `gapMs` apart per channel: a burst's replies (one per firing
- * group, dozens at once) queue here instead of being refused for the rate limit and retried by the client.
+ * Triage's Slack, with its posts spaced `gapMs` apart per channel: a burst's replies (one per firing group, dozens at
+ * once) queue here instead of being refused for the rate limit and retried by the client. Edits aren't paced:
+ * chat.update has a per-workspace limit, not the per-channel one, and a triage edits only its own reply. The pacing
+ * is per Pod; two Pods leading bursts into one channel at once post up to twice the rate, which Slack's short-burst
+ * allowance usually absorbs.
  */
 export function triageSlack(api: TriageWebApi, gapMs = CHANNEL_GAP_MS): TriageSlack {
   // Each channel's next free slot; only triage channels ever get one, so the map stays small.
@@ -68,7 +71,6 @@ export function triageSlack(api: TriageWebApi, gapMs = CHANNEL_GAP_MS): TriageSl
       return r.ts;
     },
     async update(channel: string, ts: string, m: Rendered) {
-      await turn(channel);
       await api.chat.update({ channel, ts, text: m.text, blocks: m.blocks });
     },
     async permalink(channel: string, ts: string) {

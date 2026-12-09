@@ -30,7 +30,7 @@ export interface BurstMember {
   labels: Record<string, string>;
 }
 
-/** A burst as its leader's triage sees it: the alert's other firings that joined it, and whether it is gathered. */
+/** A burst as its triage sees it: the alert's firings that joined it, the leader's included, and whether it is gathered. */
 export interface BurstState {
   members: BurstMember[];
   /** The leader has gathered the burst: a firing that joins from now on posts its own short reply. */
@@ -65,14 +65,16 @@ export interface TriageRegistry {
    */
   firstSeen(key: string, atUs: number, windowMs: number): Promise<number>;
   /**
-   * Joins a firing to its alert's burst (`key`: the org and alert id): the first firing in `windowMs` leads it, later
-   * ones are its members. Returns the leader's firing key, `m.firing` when this firing leads. Called once per
-   * firing, by its claimant.
+   * Joins a firing to its alert's burst (`key`: the platform, org and alert id): the first firing in `windowMs` leads
+   * it, later ones are its members; every one is in the burst's `members`, the leader too. Returns the leader's
+   * firing key, `m.firing` when this firing leads. Called once per firing, by its claimant.
    */
   joinBurst(key: string, m: BurstMember, windowMs: number): Promise<string>;
   burst(leader: string): Promise<BurstState>;
   /** Marks the leader's burst gathered, with the link the members' short replies point to. */
   gathered(leader: string, link: string | undefined): Promise<void>;
+  /** Ends the burst's window early, if `leader` still leads it: the alert's next firing leads a burst of its own. */
+  closeBurst(key: string, leader: string): Promise<void>;
 }
 
 /** How long a firing's threads, replies and snapshot are kept: longer than a triage, shorter than a re-fire's TTL. */
@@ -180,6 +182,7 @@ export class MemoryTriageRegistry implements TriageRegistry {
     const b = this.bursts.get(key);
     if (!b) {
       this.bursts.set(key, { leader: m.firing, expires: t + windowMs });
+      this.burstOf(m.firing).members.push(m);
       return m.firing;
     }
     this.burstOf(b.leader).members.push(m);
@@ -202,16 +205,20 @@ export class MemoryTriageRegistry implements TriageRegistry {
     b.gathered = true;
     if (link) b.link = link;
   }
+
+  async closeBurst(key: string, leader: string): Promise<void> {
+    if (this.bursts.get(key)?.leader === leader) this.bursts.delete(key);
+  }
 }
 
 /**
  * The registry on Redis: `triage:claim:<firing>` (SET NX), `triage:threads:<firing>` and `triage:replies:<firing>`
  * (hashes by `<channel>/<ts>`; a reply is claimed with HSETNX), `triage:snapshot:<firing>`, all expiring after
  * REGISTRY_TTL_MS; `triage:exact:<channel>/<ts>` (EXACT_TTL_MS) and `triage:seen:<key>` (SET NX, the window). A
- * burst: `triage:burst-lead:<org>/<alert id>` (SET NX, the window) names its leader's firing;
- * `triage:burst-members:<leader>` (a list) and `triage:burst-gathered:<leader>` (the link, or empty) expire after
- * REGISTRY_TTL_MS. While Redis fails, this Pod's own registry answers: a firing may then be analysed twice, never
- * not at all.
+ * burst: `triage:burst-lead:<key>` (SET NX, the window; deleted early by closeBurst) names its leader's firing;
+ * `triage:burst-members:<leader>` (a list, the leader too) and `triage:burst-gathered:<leader>` (the link, or
+ * empty) expire after REGISTRY_TTL_MS. While Redis fails, this Pod's own registry answers: a firing may then be
+ * analysed twice, never not at all.
  */
 export class RedisTriageRegistry implements TriageRegistry {
   private local: MemoryTriageRegistry;
@@ -366,15 +373,18 @@ export class RedisTriageRegistry implements TriageRegistry {
       "join burst",
       async () => {
         // A burst whose window ends between the SET and the GET has no leader left: this firing leads the next one.
+        let leader = m.firing;
         for (let i = 0; i < 3; i++) {
-          if ((await this.client.set(lead, m.firing, "PX", windowMs, "NX")) === "OK") return m.firing;
-          const leader = await this.client.get(lead);
-          if (!leader) continue;
-          const members = `triage:burst-members:${leader}`;
-          await this.client.multi().rpush(members, JSON.stringify(m)).pexpire(members, this.ttlMs).exec();
-          return leader;
+          if ((await this.client.set(lead, m.firing, "PX", windowMs, "NX")) === "OK") break;
+          const current = await this.client.get(lead);
+          if (current) {
+            leader = current;
+            break;
+          }
         }
-        return m.firing;
+        const members = `triage:burst-members:${leader}`;
+        await this.client.multi().rpush(members, JSON.stringify(m)).pexpire(members, this.ttlMs).exec();
+        return leader;
       },
       () => this.local.joinBurst(key, m, windowMs),
     );
@@ -398,6 +408,17 @@ export class RedisTriageRegistry implements TriageRegistry {
         await this.client.set(`triage:burst-gathered:${leader}`, link ?? "", "PX", this.ttlMs);
       },
       () => this.local.gathered(leader, link),
+    );
+  }
+
+  // Compare and delete: a window that ended and was taken by the next burst's leader isn't this leader's to end.
+  closeBurst(key: string, leader: string): Promise<void> {
+    return this.op(
+      "close burst",
+      async () => {
+        await this.client.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0", 1, `triage:burst-lead:${key}`, leader);
+      },
+      () => this.local.closeBurst(key, leader),
     );
   }
 }

@@ -323,22 +323,28 @@ What step 1 implements, and where it differs from §2 to §7:
 - **Alert bursts** (step 2's first part, `triage.burst`): a multi-dimensional O2 alert posts one message per firing
   group, so one alert can post dozens at once (on 2026-12-09 two alerts posted 38 within 22 seconds, and 38 triages
   queued behind the shared `agent.concurrency` pool while Slack rate-limited the replies). The first firing of an
-  alert (`<org>/<alert id>`) claims a burst for `windowSec` (default 120); the alert's later firings in the window
-  join it instead of starting a triage. The leader posts its reply at once, then waits until no firing has joined
-  for `quietSec` (default 10, at most the window) before the first look, so its runs get every group's labels
-  (`groups` in the context, and a note to say which groups are affected, which share a cause and which differ).
-  The full run reads the groups again when it starts, so firings that joined during the first look are in it too,
-  with a note that the first look didn't see them. Different alerts are never one burst, however close together.
+  alert (its platform, org and alert id) claims a burst for `windowSec` (default 120); the alert's later firings in
+  the window join it instead of starting a triage. The leader posts its reply at once, then waits until no firing
+  has joined for `quietSec` (default 10, at most the window) before the first look, so its runs get every group's
+  labels (`groups` in the context, the first 100; and a note to say which groups are affected, which share a cause
+  and which differ). The full run reads the groups again when it starts, so firings that joined during the first
+  look are in it too, with a note that the first look didn't see them. Then the burst closes: the alert's later
+  firings lead a burst and a triage of their own, so a reply names only groups a run looked at. Different alerts
+  are never one burst, however close together.
   After the wait the leader marks the burst gathered with a link to its reply (`chat.getPermalink`), and each
-  member's thread gets one short reply, "triaged with N other groups of this alert: see the triage"; a firing
-  that joins after the gathering posts that reply itself (it joins before reading the mark, and the leader reads
-  the members after setting it, so none is missed). The triage reply names the groups under the verdict: the
-  labels they share once, then each group by the labels that tell it apart (the first 20). Only O2's own posts
-  form bursts: text alerts have no alert id (their title window already joins them), and `@bot triage` triages
-  the thread's firing alone. A burst is in the registry with the firing (Redis across Pods). The bot's posts and
-  edits are spaced a second apart per channel (`src/triage/slack.ts`), Slack's rate for `chat.postMessage`, so a
-  burst's replies queue instead of being retried after a rate limit. Bursts group firings of one alert only;
-  incident groups across alerts (§3) are still to come.
+  member's thread gets one short reply, "triaged with N other groups of this alert: see the triage" (N counts other
+  group keys; a re-fire of a group already in the burst says so instead). A firing that joins after the gathering
+  posts that reply itself (it joins before reading the mark, and the leader reads the members after setting it, so
+  none is missed); until then a member's other threads show the short reply's wording, not "looking into this
+  alert". A member that sees no mark within the window plus a minute (the leader's Pod died, or Redis failed one side
+  over to its own state) triages its own firing, so no firing is left without a triage. The triage reply names the
+  groups under the verdict: the labels they share once, then each group by the labels that tell it apart, as many as
+  fit (at most 20), then a count of the rest. Only O2's own posts form bursts: text alerts have no alert id (their
+  title window already joins them), and `@bot triage` triages the thread's firing alone. A burst is in the registry
+  with the firing (Redis across Pods). The bot's posts are spaced a second apart per channel
+  (`src/triage/slack.ts`), Slack's rate for `chat.postMessage`, so a burst's replies queue instead of being retried
+  after a rate limit; the pacing is per Pod, and edits aren't paced (`chat.update` has no per-channel limit). Bursts
+  group firings of one alert only; incident groups across alerts (§3) are still to come.
 - **First look**: a short agent run (`triage.firstLook`, default 10 steps and 150 s) with the triage packs and
   tools, not phase 0's fixed queries plus a tool-less call. The skill already does phase 0's checks first, and a
   deterministic facts pack is what step 2's fingerprint needs; it comes with step 2.
@@ -394,7 +400,8 @@ What step 1 implements, and where it differs from §2 to §7:
      text` with why (it has metadata, text alerts off, bot not listed, resolved, no platform link, its metadata
      event arrived).
   4. *Claim*: `triage: firing claimed`, `triage: firing joined a burst` (with its `leader`), or `triage: another
-     thread of a firing under triage`.
+     thread of a firing under triage`; `triage: burst never gathered; triaging the firing alone` (warn) for a member
+     whose leader never gathered.
   5. *Runs*: `triage started` (with the trace id), `triage: burst gathered` (groups, `waitedMs`), then `triage: run
      finished` per phase (state, reason, run id, steps, tool calls, whether it answered), or `triage run not
      started` with the run manager's code.

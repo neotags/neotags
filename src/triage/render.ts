@@ -31,7 +31,7 @@ interface Labels {
   helpful: string;
   notHelpful: string;
   groups: (n: number) => string;
-  grouped: (others: number, link?: string) => string;
+  grouped: (others: number | undefined, link?: string) => string;
 }
 
 const LABELS: Record<Lang, Labels> = {
@@ -59,7 +59,8 @@ const LABELS: Record<Lang, Labels> = {
     helpful: "👍 Helpful",
     notHelpful: "👎 Not helpful",
     groups: (n) => `*Groups (${n}):*`,
-    grouped: (n, link) => `:link: *Triage* · triaged with ${n} other ${n === 1 ? "group" : "groups"} of this alert${link ? `: <${link}|see the triage>` : ", in the thread of its first post"}`,
+    grouped: (n, link) =>
+      `:link: *Triage* · ${n === undefined ? "triaged with the other groups of this alert" : n === 0 ? "this group fired again within the alert's burst" : `triaged with ${n} other ${n === 1 ? "group" : "groups"} of this alert`}${link ? `: <${link}|see the triage>` : ", in the thread of its first post"}`,
   },
   zh: {
     verdict: { real: ":red_circle: *真实告警*", false_positive: ":white_check_mark: *误报*", duplicate: ":link: *重复告警*", unconfirmed: ":grey_question: *未确认*" },
@@ -85,7 +86,8 @@ const LABELS: Record<Lang, Labels> = {
     helpful: "👍 有帮助",
     notHelpful: "👎 没帮助",
     groups: (n) => `*分组（${n}）：*`,
-    grouped: (n, link) => `:link: *Triage* · 与本告警的其他 ${n} 个分组一起分析${link ? `：<${link}|查看分析>` : "，见其首条告警的线程"}`,
+    grouped: (n, link) =>
+      `:link: *Triage* · ${n === undefined ? "与本告警的其他分组一起分析" : n === 0 ? "该分组在本告警的这一批中再次触发" : `与本告警的其他 ${n} 个分组一起分析`}${link ? `：<${link}|查看分析>` : "，见其首条告警的线程"}`,
   },
 };
 
@@ -94,7 +96,7 @@ const SECTION_CHARS = 3000;
 const CONTEXT_CHARS = 2000;
 /** Longest link put inline after a claim; a longer one (an unshortened query) is only in the references. */
 const INLINE_URL_CHARS = 300;
-/** Groups of a burst the reply names; the rest are counted. */
+/** Groups of a burst the reply names at most; the rest are counted. */
 const SHOWN_GROUPS = 20;
 
 /** mrkdwn control characters in text the model or the alert wrote. */
@@ -227,7 +229,10 @@ export function renderTriage(o: {
     return h.join("\n");
   };
   const blocks: unknown[] = [context(status), section(L.verdict[out.verdict]), context(details)];
-  if (o.groups && o.groups.length > 1) blocks.push(context(`${L.groups(o.groups.length)} ${esc(groupsLine(o.groups))}`));
+  if (o.groups && o.groups.length > 1) {
+    const head = L.groups(o.groups.length);
+    blocks.push(context(`${head} ${groupsLine(o.groups, CONTEXT_CHARS - head.length - 1)}`));
+  }
   blocks.push(linked(summary));
 
   const lines = (inline: boolean) => {
@@ -277,10 +282,11 @@ function footerText(L: Labels, f: TriageFooter): string {
 }
 
 /**
- * A burst's groups in one line: the labels all of them share, once, then each group by the labels that tell it apart
- * (`cluster=c1 · pod=p1, pod=p2`), the first SHOWN_GROUPS of them.
+ * A burst's groups in one line of mrkdwn (escaped): the labels all of them share, once, then each group by the labels
+ * that tell it apart (`cluster=c1 · pod=p1, pod=p2`), as many as fit `budget` characters (at most SHOWN_GROUPS),
+ * then a count of the rest. Label values run to 256 characters, so the count is what keeps the line honest.
  */
-export function groupsLine(groups: Record<string, string>[]): string {
+export function groupsLine(groups: Record<string, string>[], budget = CONTEXT_CHARS): string {
   const keys = [...new Set(groups.flatMap((g) => Object.keys(g)))];
   const shared = keys.filter((k) => groups.every((g) => g[k] !== undefined && g[k] === groups[0]![k]));
   const varying = keys.filter((k) => !shared.includes(k));
@@ -289,13 +295,29 @@ export function groupsLine(groups: Record<string, string>[]): string {
       .filter((k) => g[k] !== undefined)
       .map((k) => `${k}=${g[k]}`)
       .join(" ");
-  const more = groups.length - SHOWN_GROUPS;
-  const each = groups.slice(0, SHOWN_GROUPS).map((g) => pairs(g, varying) || "–").join(", ") + (more > 0 ? `, +${more}` : "");
-  return [pairs(groups[0] ?? {}, shared), each].filter(Boolean).join(" · ");
+  // Cut before escaping, so a cut never splits an entity; the shared labels get at most half the line.
+  const head = esc(cut(pairs(groups[0] ?? {}, shared), Math.floor(budget / 2)));
+  // Room for the count of the rest, unless the group is the last one.
+  const reserve = (i: number) => (i < groups.length - 1 ? `, +${groups.length}`.length : 0);
+  let used = head ? head.length + 3 : 0;
+  const shown: string[] = [];
+  for (const [i, g] of groups.slice(0, SHOWN_GROUPS).entries()) {
+    const piece = esc(pairs(g, varying) || "–");
+    const add = (shown.length ? 2 : 0) + piece.length;
+    if (used + add + reserve(i) > budget) break;
+    used += add;
+    shown.push(piece);
+  }
+  const more = groups.length - shown.length;
+  const each = [...shown, ...(more > 0 ? [`+${more}`] : [])].join(", ");
+  return [head, each].filter(Boolean).join(" · ");
 }
 
-/** A burst member's reply: its group was triaged with the burst's first firing, at `link`. */
-export function renderGrouped(others: number, link: string | undefined, lang: Lang): Rendered {
+/**
+ * A burst member's reply: its group was triaged with the burst's first firing, at `link`. `others`, the other group
+ * keys in the burst: 0 for a re-fire of a group already in it, undefined before the count is known.
+ */
+export function renderGrouped(others: number | undefined, link: string | undefined, lang: Lang): Rendered {
   const t = LABELS[lang].grouped(others, link);
   return { text: t.replace(/^:link: /, "").replace(/<([^|>]+)\|([^>]+)>/, "$2").replace(/\*/g, ""), blocks: [context(t)] };
 }
