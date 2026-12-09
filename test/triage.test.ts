@@ -422,6 +422,18 @@ describe("TriageService", () => {
     expect(lines.find(([m]) => m === "triage done")![1].traceId).toBe(traceId);
   });
 
+  it("keeps a failed reply edit on the firing's trail", async () => {
+    const { lines, log: rec } = recordingLog();
+    const base = fakeSlack().slack;
+    const slack: TriageSlack = { ...base, update: async () => Promise.reject(new Error("msg_too_long")) };
+    const t = new TriageService({ cfg, runs: fakeRuns([{ output: out() }, { output: out({ revision: "kept" }) }]), slack, registry: new MemoryTriageRegistry(), log: rec, now: () => at });
+    await t.onAlert(alert);
+    await settle(t);
+    const failed = lines.filter(([m]) => m === "triage: reply update failed").map(([, f]) => f);
+    expect(failed).toHaveLength(2); // the first look and the final reply
+    expect(failed[0]).toMatchObject({ channel: "C1", ts: alert.ts, replyTs: "1796549800.000100", firing: lines.find(([m]) => m === "triage: firing claimed")![1].firing });
+  });
+
   const at = new Date("2026-12-06T09:37:00Z");
 
   it("posts at once, then the first look, then the full triage in the same reply, and records both runs", async () => {

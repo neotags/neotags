@@ -333,7 +333,7 @@ export class TriageService {
   private async fanOut(firing: string, s: Snapshot): Promise<void> {
     for (const t of await this.o.registry.threads(firing)) {
       if (t.reply === POSTING) continue;
-      if (t.reply) await this.update(t.channel, t.reply, s.rendered);
+      if (t.reply) await this.update(firing, t, t.reply, s.rendered);
       else if (await this.o.registry.claimReply(firing, t)) await this.post(firing, t, s.rendered);
     }
   }
@@ -366,7 +366,7 @@ export class TriageService {
       const latest = await this.o.registry.snapshot(firing);
       if (!latest || latest.seq <= shown.seq) return;
       shown = latest;
-      await this.update(thread.channel, replyTs, shown.rendered);
+      await this.update(firing, thread, replyTs, shown.rendered);
     }
   }
 
@@ -533,11 +533,11 @@ export class TriageService {
     return { record, ledger };
   }
 
-  private async update(channel: string, ts: string, m: Rendered): Promise<void> {
+  private async update(firing: string, t: AlertThread, replyTs: string, m: Rendered): Promise<void> {
     try {
-      await this.o.slack.update(channel, ts, m);
+      await this.o.slack.update(t.channel, replyTs, m);
     } catch (err) {
-      this.o.log.warn({ err, channel, replyTs: ts }, "triage: reply update failed");
+      this.o.log.warn({ err, firing, channel: t.channel, ts: t.ts, replyTs }, "triage: reply update failed");
     }
   }
 
