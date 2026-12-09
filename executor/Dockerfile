@@ -13,8 +13,12 @@ FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad
 
 # bubblewrap: per-call sandbox. python3-seccomp: the sandbox's syscall
 # filter. util-linux (prlimit) is already in the base. The upgrade: Debian's
-# security fixes reach the base image days after the archive.
-RUN apt-get update \
+# security fixes reach the base image days after the archive. DEBIAN_ARCHIVE
+# (CI: .github/debian-archive.sh) changes when Debian publishes, so a cached
+# upgrade layer is rebuilt then instead of keeping its first build's packages.
+ARG DEBIAN_ARCHIVE=unset
+RUN echo "Debian archive: ${DEBIAN_ARCHIVE}" \
+    && apt-get update \
     && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends \
        bubblewrap ca-certificates python3 python3-seccomp \

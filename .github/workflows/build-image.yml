@@ -50,6 +50,10 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      - name: Debian archive state
+        id: debian
+        run: .github/debian-archive.sh >> "$GITHUB_OUTPUT"
+
       - name: Set image tag
         id: meta
         run: |
@@ -84,6 +88,8 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
           platforms: linux/amd64,linux/arm64
+          # Rebuilds the apt upgrade layer once Debian publishes, instead of pushing a stale cached one.
+          build-args: DEBIAN_ARCHIVE=${{ steps.debian.outputs.state }}
 
       # Post-push scan: the multi-arch build-push-action publishes in one step, so the image is
       # briefly available before the scan completes. Only fixed vulnerabilities fail the job;

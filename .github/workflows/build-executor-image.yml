@@ -15,6 +15,7 @@ on:
       - executor/**
       - .github/workflows/build-executor-image.yml
       - .github/workflows/executor-check.yml
+      - .github/debian-archive.sh
   workflow_dispatch:
     inputs:
       branch:
@@ -31,17 +32,35 @@ permissions:
   contents: read
 
 jobs:
+  # One Debian archive state for the checks and the push: with the same commit,
+  # base and state, every pushed layer is a cache hit on a checked one.
+  archive:
+    runs-on: ubuntu-latest
+    outputs:
+      state: ${{ steps.debian.outputs.state }}
+    steps:
+      - name: Clone the current repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.branch || github.sha }}
+          persist-credentials: false
+      - name: Debian archive state
+        id: debian
+        run: .github/debian-archive.sh >> "$GITHUB_OUTPUT"
+
   # A push checks and builds github.sha, so a later push to main can't slip in
   # between the two jobs. A manual run takes the branch's head at each job's
   # checkout.
   check:
+    needs: [archive]
     uses: ./.github/workflows/executor-check.yml
     with:
       ref: ${{ inputs.branch || github.sha }}
+      debian-archive: ${{ needs.archive.outputs.state }}
 
   build:
     name: build & push
-    needs: [check]
+    needs: [archive, check]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -98,6 +117,7 @@ jobs:
           cache-from: |
             type=gha,scope=executor-amd64
             type=gha,scope=executor-arm64
+          build-args: DEBIAN_ARCHIVE=${{ needs.archive.outputs.state }}
 
       # The checks already scanned both platforms before the push; this scans
       # what was pushed, for the runner's arch.
