@@ -678,6 +678,8 @@ export interface TriageSpanOutcome {
   /** Each run's state, by phase (first_look, full); a phase that never started is absent. */
   phases: Record<string, string>;
   threads: number;
+  /** The O2 group keys the triage covers: its own firing's, then a burst's other firings' (triage.burst). */
+  groupKeys?: string[];
   result?: { verdict: string; confidence: string; urgency: string; revision?: string };
   reason?: string;
   /** The triage itself threw (Slack, the registry): an error span whatever the runs answered. */
@@ -694,6 +696,8 @@ export function endTriageSpan(span: Span, o: TriageSpanOutcome): void {
       span.setAttributes({
         "neotags.triage.outcome": o.outcome,
         "neotags.triage.threads": o.threads,
+        // The count is the whole burst; the keys, the first 100 of it, so a storm can't grow one attribute unbounded.
+        ...(o.groupKeys && { "neotags.triage.groups": o.groupKeys.length, "neotags.triage.group_keys": o.groupKeys.slice(0, 100) }),
         ...Object.fromEntries(Object.entries(o.phases).map(([phase, state]) => [`neotags.triage.${phase}.state`, state])),
         ...(o.result && {
           "neotags.triage.verdict": o.result.verdict,

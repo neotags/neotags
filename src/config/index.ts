@@ -416,6 +416,18 @@ const fileSchema = z.object({
           wallClockSec: z.number().positive().default(150),
         })
         .prefault({}),
+      // An alert storm: one multi-dimensional O2 alert posts one message per firing group, often dozens within
+      // seconds. The first firing of an alert claims a burst for `windowSec`; the alert's later firings in it join
+      // the burst instead of starting their own triage, until the burst's full run starts. The first firing's triage
+      // waits until no group has joined for `quietSec` (at most `windowSec`), then analyses every group in one run
+      // pair; the other groups' threads get a short reply linking to it.
+      burst: z
+        .object({
+          enabled: z.boolean().default(true),
+          windowSec: z.number().positive().default(120),
+          quietSec: z.number().nonnegative().default(10),
+        })
+        .prefault({}),
     })
     .prefault({}),
   // LLM traces over OTLP (OpenObserve, Langfuse, an OTel collector). The exporter is configured with the standard
@@ -483,6 +495,7 @@ const fileSchema = z.object({
   }
   if (t.firstLook.maxSteps > cfg.agent.maxSteps) ctx.addIssue({ code: "custom", path: ["triage", "firstLook", "maxSteps"], message: "must not exceed agent.maxSteps" });
   if (t.firstLook.wallClockSec > cfg.agent.wallClockSec.triage) ctx.addIssue({ code: "custom", path: ["triage", "firstLook", "wallClockSec"], message: "must not exceed agent.wallClockSec.triage" });
+  if (t.burst.quietSec > t.burst.windowSec) ctx.addIssue({ code: "custom", path: ["triage", "burst", "quietSec"], message: "must not exceed triage.burst.windowSec" });
   for (const ch of Object.keys(t.channelLanguages)) {
     if (!t.channels.includes(ch)) ctx.addIssue({ code: "custom", path: ["triage", "channelLanguages", ch], message: "not one of triage.channels" });
   }

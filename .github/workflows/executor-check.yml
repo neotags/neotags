@@ -14,6 +14,12 @@ on:
         required: false
         default: ''
         type: string
+      # The Debian archive state (.github/debian-archive.sh) the images are built with; read here when empty.
+      # build-executor-image.yml passes the one its push uses, so the pushed layers are the checked ones.
+      debian-archive:
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -38,6 +44,11 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.ref }}
 
+      - name: Debian archive state
+        id: debian
+        if: inputs.debian-archive == ''
+        run: .github/debian-archive.sh >> "$GITHUB_OUTPUT"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -51,6 +62,7 @@ jobs:
           tags: neotags-executor:check
           cache-from: type=gha,scope=executor-${{ matrix.arch }}
           cache-to: type=gha,scope=executor-${{ matrix.arch }},mode=max
+          build-args: DEBIAN_ARCHIVE=${{ inputs.debian-archive || steps.debian.outputs.state }}
 
       # Same gate as the neotags image (build-image.yml): only fixed HIGH and
       # CRITICAL vulnerabilities fail the job.
@@ -71,6 +83,7 @@ jobs:
           load: true
           tags: neotags-executor:test
           cache-from: type=gha,scope=executor-${{ matrix.arch }}
+          build-args: DEBIAN_ARCHIVE=${{ inputs.debian-archive || steps.debian.outputs.state }}
 
       # Ubuntu 24.04 lets only AppArmor-profiled programs create unprivileged
       # user namespaces, which bubblewrap needs.

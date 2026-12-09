@@ -1,7 +1,7 @@
 import { pino } from "pino";
 import { SpanStatusCode } from "@opentelemetry/api";
 import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trace";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryArtifactStore } from "../src/artifacts/index.js";
 import { loadConfig } from "../src/config/index.js";
 import { MemoryTriageRegistry } from "../src/triage/registry.js";
@@ -12,9 +12,9 @@ import { Ledger, logsLink } from "../src/triage/ledger.js";
 import { evidenceUrl, metricsLink, o2Shortener } from "../src/triage/links.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, SHOWN_ACTIONS, SHOWN_CHARS, SHOWN_EVIDENCE, type TriageOutput } from "../src/triage/output.js";
 import { outputValidator } from "../src/runs/output.js";
-import { citedIds, renderTriage, type Rendered } from "../src/triage/render.js";
+import { citedIds, groupsLine, renderTriage, type Rendered } from "../src/triage/render.js";
 import { recordKey, TRIAGE_COMMAND, TriageService, type TriageCommand, type TriageSlack } from "../src/triage/service.js";
-import { messageText, type SlackMessageLike } from "../src/triage/slack.js";
+import { messageText, triageSlack, type SlackMessageLike } from "../src/triage/slack.js";
 import { cleanTitle, parseAlertMessage } from "../src/triage/text.js";
 import { startTelemetry } from "../src/telemetry/index.js";
 
@@ -325,12 +325,16 @@ triage:
   platforms:
     - { baseUrl: ${BASE}/, orgs: { default: o2 } }
     - { baseUrl: ${LIVE}, orgs: { default: o2live } }
+  burst: { quietSec: 0 }
 `;
 const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", NEOTAGS_CONFIG: "f" };
 const cfg = loadConfig(env, () => cfgYaml);
 
-/** A RunManager whose runs make the given calls and return the given outputs, in submit order. */
-function fakeRuns(plans: ({ output?: TriageOutput; state?: RunResult["state"]; reason?: string } | "refuse")[]) {
+/**
+ * A RunManager whose runs make the given calls and return the given outputs, in submit order. A plan's `during` runs
+ * while its run is under way, and the run's result waits for it (a firing joining a burst mid-run).
+ */
+function fakeRuns(plans: ({ output?: TriageOutput; state?: RunResult["state"]; reason?: string; during?: () => Promise<void> } | "refuse")[]) {
   const inputs: RunInput[] = [];
   return {
     inputs,
@@ -355,7 +359,8 @@ function fakeRuns(plans: ({ output?: TriageOutput; state?: RunResult["state"]; r
         usage: { inputTokens: 1, outputTokens: 1 },
         durationMs: 42_000,
       };
-      return { ok: true, run: { id, sessionId: input.sessionId, state: "done", result: Promise.resolve(result) } as unknown as RunHandle };
+      const settled = plan.during ? plan.during().then(() => result) : Promise.resolve(result);
+      return { ok: true, run: { id, sessionId: input.sessionId, state: "done", result: settled } as unknown as RunHandle };
     },
   };
 }
@@ -374,6 +379,9 @@ function fakeSlack(posts: Record<string, SlackMessageLike> = {}) {
     },
     async message(channel, ts) {
       return posts[`${channel}/${ts}`] ?? { text: "*[obs]_CollectorRestarted* is firing\nImpact: ..." };
+    },
+    async permalink(channel, ts) {
+      return `https://example.slack.com/archives/${channel}/p${ts.replace(".", "")}`;
     },
     async notice(channel, threadTs, user, text) {
       calls.push({ op: "notice", channel, ts: threadTs, user, text });
@@ -416,7 +424,7 @@ describe("TriageService", () => {
     // The triaged post's trail, layer by layer, all on its firing.
     const firing = lines.find(([m]) => m === "triage: firing claimed")![1].firing;
     const trail = lines.filter(([, f]) => f.firing === firing).map(([m, f]) => (m === "triage: run finished" ? `${m} ${f.phase} ${f.state}` : m));
-    expect(trail).toEqual(["triage: firing claimed", "triage: reply posted", "triage started", "triage: run finished first_look done", "triage: run finished full done", "triage done"]);
+    expect(trail).toEqual(["triage: firing claimed", "triage: reply posted", "triage started", "triage: burst gathered", "triage: run finished first_look done", "triage: run finished full done", "triage done"]);
     const traceId = lines.find(([m]) => m === "triage started")![1].traceId;
     expect(traceId).toMatch(/^[0-9a-f]{32}$/);
     expect(lines.find(([m]) => m === "triage done")![1].traceId).toBe(traceId);
@@ -777,6 +785,335 @@ describe("TriageService", () => {
   });
 });
 
+describe("alert bursts", () => {
+  /** One alert's storm: a firing per pod, each posted as its own message in C1. */
+  const storm = (n: number, alertId = alert.alertId) =>
+    Array.from({ length: n }, (_, i): AlertEvent => ({ ...alert, alertId, groupKey: `cluster=c1,pod=p${i + 1}`, groupLabels: { cluster: "c1", pod: `p${i + 1}` }, ts: `1796549775.${String(i + 1).padStart(6, "0")}` }));
+  const replyLink = "https://example.slack.com/archives/C1/p1796549800000100";
+  const at = new Date("2026-12-06T09:37:00Z");
+
+  it("triages a burst of 20 posts of one alert once, names every group, and links the other threads to it", async () => {
+    await flushed();
+    exporter.reset();
+    const runs = fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "kept" }) }]);
+    const { slack, calls } = fakeSlack();
+    const store = new MemoryArtifactStore();
+    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), store, log, now: () => at });
+    const posts = storm(20);
+    for (const e of posts) await t.onAlert(e);
+    await settle(t);
+
+    // One triage: a first look and a full run, both given every group.
+    expect(runs.inputs).toHaveLength(2);
+    for (const i of runs.inputs) {
+      expect(i.context!.groups).toHaveLength(20);
+      expect(i.context!.groups).toContainEqual({ cluster: "c1", pod: "p20" });
+      expect(i.notes!.some((n) => n.includes("fired for 20 groups"))).toBe(true);
+    }
+    // Every thread has one reply: the first post's is the triage, updated in place; the others link to it.
+    const replies = calls.filter((c) => c.op === "reply");
+    expect(replies.map((c) => c.ts)).toEqual(posts.map((p) => p.ts));
+    const updates = calls.filter((c) => c.op === "update");
+    expect(updates.map((c) => c.ts)).toEqual(["1796549800.000100", "1796549800.000100"]);
+    const final = blockText(updates.at(-1)!.m!);
+    expect(final).toContain("*Real alert*");
+    expect(final).toContain("*Groups (20):* cluster=c1 · pod=p1, pod=p2, pod=p3");
+    for (const r of replies.slice(1)) {
+      expect(r.m!.text).toBe("Triage · triaged with 19 other groups of this alert: see the triage");
+      expect(blockText(r.m!)).toContain(`<${replyLink}|see the triage>`);
+    }
+
+    const rec = JSON.parse((await store.get(`${recordKey(alert)}/run.json`))!.body);
+    expect(rec.groups).toHaveLength(20);
+    const root = (await flushed()).filter((s) => s.name === "triage");
+    expect(root).toHaveLength(1);
+    expect(root[0]!.attributes["neotags.triage.groups"]).toBe(20);
+    expect(root[0]!.attributes["neotags.triage.group_keys"]).toEqual(posts.map((p) => p.groupKey));
+
+    // The burst closed when its full run started: the alert's next firing leads a triage of its own.
+    await t.onAlert(storm(21)[20]!);
+    await settle(t);
+    expect(runs.inputs).toHaveLength(4);
+    expect(calls.filter((c) => c.ts === "1796549775.000021").map((c) => c.op)).toEqual(["reply"]);
+    expect(calls.some((c) => c.ts === "1796549775.000021" && c.m!.text.includes("triaged with"))).toBe(false);
+  });
+
+  it("gives the full run the firings that joined during the first look, and says the first look didn't see them", async () => {
+    const posts = storm(21);
+    let t!: TriageService;
+    const runs = fakeRuns([{ output: out(), during: () => t.onAlert(posts[20]!) }, { output: out({ verdict: "real", revision: "kept" }) }]);
+    const { slack, calls } = fakeSlack();
+    t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    for (const e of posts.slice(0, 20)) await t.onAlert(e);
+    await settle(t);
+
+    const [first, full] = runs.inputs;
+    expect(first!.context!.groups).toHaveLength(20);
+    expect(full!.context!.groups).toHaveLength(21);
+    expect(full!.context!.groups).toContainEqual({ cluster: "c1", pod: "p21" });
+    expect(full!.notes!.some((n) => n.includes("fired for 21 groups"))).toBe(true);
+    expect(full!.notes!.some((n) => n.includes("The first look saw 20 of these groups"))).toBe(true);
+    expect(first!.notes!.some((n) => n.includes("The first look saw"))).toBe(false);
+    expect(blockText(calls.filter((c) => c.op === "update").at(-1)!.m!)).toContain("*Groups (21):*");
+    expect(calls.find((c) => c.op === "reply" && c.ts === posts[20]!.ts)!.m!.text).toContain("triaged with 20 other groups");
+  });
+
+  it("triages different alerts posted within seconds of each other on their own", async () => {
+    const runs = fakeRuns([]);
+    const { slack, calls } = fakeSlack();
+    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    const ids = ["3N50aAlertOneAAAAAAAAAAAAAA", "3N50bAlertTwoBBBBBBBBBBBBBB", "3N50cAlertThreeCCCCCCCCCCCC"];
+    // Three alerts within 5 seconds, each with the same group labels: only the alert id tells them apart.
+    const posts = ids.map((alertId, i) => ({ ...alert, alertId, alertName: `[obs]_Rule${i}`, ts: `179654977${5 + 2 * i}.000001` }));
+    for (const e of posts) await t.onAlert(e);
+    await settle(t);
+
+    expect(runs.inputs).toHaveLength(6);
+    expect(new Set(runs.inputs.map((i) => i.sessionId)).size).toBe(3);
+    expect(runs.inputs.some((i) => i.context!.groups)).toBe(false);
+    for (const p of posts) expect(calls.filter((c) => c.op === "reply" && c.ts === p.ts)).toHaveLength(1);
+    expect(calls.some((c) => c.m?.text.includes("triaged with"))).toBe(false);
+    expect(calls.filter((c) => c.op === "update")).toHaveLength(6);
+  });
+
+  it("triages each firing alone when bursts are off", async () => {
+    const off = loadConfig(env, () => cfgYaml.replace("burst: { quietSec: 0 }", "burst: { enabled: false }"));
+    const runsOff = fakeRuns([]);
+    const u = new TriageService({ cfg: off, runs: runsOff, slack: fakeSlack().slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    for (const e of storm(3)) await u.onAlert(e);
+    await settle(u);
+    expect(runsOff.inputs).toHaveLength(6);
+    expect(runsOff.inputs.some((i) => i.context!.groups)).toBe(false);
+  });
+
+  it("keeps a burst open for its window, the leader among its members, until its leader closes it", async () => {
+    let clock = 0;
+    const r = new MemoryTriageRegistry(undefined, () => clock);
+    const m = (firing: string) => ({ firing, channel: "C1", groupKey: firing, labels: {} });
+    expect(await r.joinBurst("k", m("f1"), 1000)).toBe("f1");
+    expect(await r.joinBurst("k", m("f2"), 1000)).toBe("f1");
+    expect((await r.burst("f1")).members.map((x) => x.firing)).toEqual(["f1", "f2"]);
+    clock += 1000;
+    expect(await r.joinBurst("k", m("f3"), 1000)).toBe("f3");
+    await r.closeBurst("k", "f1"); // its window ended: the burst is f3's now
+    expect(await r.joinBurst("k", m("f4"), 1000)).toBe("f3");
+    await r.closeBurst("k", "f3");
+    expect(await r.joinBurst("k", m("f5"), 1000)).toBe("f5");
+  });
+
+  it("names a burst's groups by the labels that tell them apart, after the ones they share, within Slack's limit", () => {
+    expect(groupsLine([{ cluster: "c1", pod: "p1" }, { cluster: "c1", pod: "p2", node: "n2" }])).toBe("cluster=c1 · pod=p1, pod=p2 node=n2");
+    expect(groupsLine([{ host: "a" }, { host: "b" }, {}])).toBe("host=a, host=b, –");
+    const many = groupsLine(Array.from({ length: 25 }, (_, i) => ({ pod: `p${i}` })));
+    expect(many.endsWith("pod=p19, +5")).toBe(true);
+    // Long values: as many groups as fit, then the count of the rest; escaped, never cut through an entity.
+    const long = Array.from({ length: 38 }, (_, i) => ({ cluster: "c1", pod: `collector-${"x".repeat(50)}-${i}&y` }));
+    const line = groupsLine(long, 1980);
+    expect(line.length).toBeLessThanOrEqual(1980);
+    const shown = line.split(", ").filter((p) => p.includes("collector-")).length;
+    expect(shown).toBeGreaterThan(0);
+    expect(line.endsWith(`, +${38 - shown}`)).toBe(true);
+    expect(line).not.toMatch(/&(?!amp;)/);
+    // Shared labels that grow when escaped still leave room for the groups, and end on a whole entity.
+    const amp = groupsLine([{ a: "&".repeat(600), b: "1" }, { a: "&".repeat(600), b: "2" }], 1000);
+    expect(amp.length).toBeLessThanOrEqual(1000);
+    expect(amp).toMatch(/&amp;… · b=1, b=2$/);
+  });
+
+  it("spaces Slack posts a second apart per channel, not across channels, and doesn't hold edits", async () => {
+    const times: [string, number][] = [];
+    const api = {
+      chat: {
+        postMessage: async (a: { channel: string }) => (times.push([`post ${a.channel}`, Date.now()]), { ts: "1.1" }),
+        update: async (a: { channel: string }) => void times.push([`update ${a.channel}`, Date.now()]),
+        postEphemeral: async () => ({}),
+        getPermalink: async () => ({ permalink: replyLink }),
+      },
+      conversations: { history: async () => ({ messages: [] }) },
+    };
+    // A 50 ms gap on the real clock: the pacer sleeps with node:timers/promises, which vitest's fake timers don't drive.
+    const s = triageSlack(api, 50);
+    const m = { text: "t", blocks: [] };
+    const meta = { event_type: "neotags_triage", event_payload: {} };
+    const start = Date.now();
+    await Promise.all([s.reply("C1", "1.0", m, meta), s.reply("C1", "2.0", m, meta), s.reply("C1", "3.0", m, meta), s.update("C1", "1.1", m), s.reply("C2", "4.0", m, meta)]);
+    const at = (op: string) => times.filter(([k]) => k === op).map(([, t]) => t - start);
+    const c1 = at("post C1");
+    expect(c1).toHaveLength(3);
+    expect(c1[1]! - c1[0]!).toBeGreaterThanOrEqual(45);
+    expect(c1[2]! - c1[1]!).toBeGreaterThanOrEqual(45);
+    expect(at("update C1")[0]).toBeLessThan(40);
+    expect(at("post C2")[0]).toBeLessThan(40);
+    expect(await s.permalink("C1", "1.1")).toBe(replyLink);
+  });
+
+  it("counts other groups, not other firings: a group firing again in its burst says so", async () => {
+    const refire = (e: AlertEvent, ts: string) => ({ ...e, firingStartedAt: e.firingStartedAt + 30_000_000, ts });
+    const textOf = async (posts: AlertEvent[], again: AlertEvent) => {
+      let t!: TriageService;
+      const runs = fakeRuns([{ output: out(), during: () => t.onAlert(again) }, { output: out() }]);
+      const { slack, calls } = fakeSlack();
+      t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+      for (const e of posts) await t.onAlert(e);
+      await settle(t);
+      expect(runs.inputs).toHaveLength(2);
+      return calls.find((c) => c.op === "reply" && c.ts === again.ts)!.m!.text;
+    };
+    const [p1] = storm(1);
+    expect(await textOf([p1!], refire(p1!, "1796549790.000001"))).toBe("Triage · this group fired again within the alert's burst: see the triage");
+    const three = storm(3);
+    expect(await textOf(three, refire(three[0]!, "1796549790.000002"))).toContain("triaged with 2 other groups");
+  });
+
+  it("shows a member firing's other threads the short reply, not 'looking into this alert'", async () => {
+    const both = loadConfig(env, () => cfgYaml.replace("channels: [C1]", "channels: [C1, C2]"));
+    const { slack, calls } = fakeSlack();
+    const t = new TriageService({ cfg: both, runs: fakeRuns([]), slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    const [leader, member] = storm(2);
+    await t.onAlert(leader!);
+    await t.onAlert(member!);
+    await t.onAlert({ ...member!, channel: "C2", ts: "1796549776.000009" });
+    await settle(t);
+    const c2 = calls.filter((c) => c.channel === "C2");
+    expect(c2.length).toBeGreaterThan(0);
+    expect(c2.some((c) => c.m!.text.includes("looking into"))).toBe(false);
+    expect(c2.at(-1)!.m!.text).toContain("triaged with 1 other group");
+  });
+
+  it("triages a burst on one Pod, whichever Pod each post reaches, and replies once in every thread", async () => {
+    const registry = new MemoryTriageRegistry(); // shared, as Redis is across Pods
+    const { slack, calls } = fakeSlack();
+    const runs = [fakeRuns([]), fakeRuns([])];
+    const pods = runs.map((r) => new TriageService({ cfg, runs: r, slack, registry, log, now: () => at }));
+    const posts = storm(10);
+    for (const [i, e] of posts.entries()) await pods[i % 2]!.onAlert(e);
+    for (const p of pods) await settle(p);
+    expect(runs.map((r) => r.inputs.length)).toEqual([2, 0]);
+    for (const p of posts) expect(calls.filter((c) => c.op === "reply" && c.ts === p.ts)).toHaveLength(1);
+  });
+
+  it("replies once to a firing that joins just before the leader marks the burst gathered, and one just after", async () => {
+    // The two orders the gathered mark must handle: joined before it (the leader posts) and after it, before the
+    // leader reads the members (both may post; the reply claim keeps it to one).
+    class Hooked extends MemoryTriageRegistry {
+      before?: () => Promise<void>;
+      after?: () => Promise<void>;
+      override async gathered(leader: string, link: string | undefined): Promise<void> {
+        await this.before?.();
+        await super.gathered(leader, link);
+        await this.after?.();
+      }
+    }
+    const registry = new Hooked();
+    const { slack, calls } = fakeSlack();
+    const runs = fakeRuns([]);
+    const t = new TriageService({ cfg, runs, slack, registry, log, now: () => at });
+    const [leader, early, late] = storm(3);
+    registry.before = () => t.onAlert(early!);
+    registry.after = () => t.onAlert(late!);
+    await t.onAlert(leader!);
+    await settle(t);
+    expect(runs.inputs).toHaveLength(2);
+    for (const p of [early!, late!]) {
+      const replies = calls.filter((c) => c.op === "reply" && c.ts === p.ts);
+      expect(replies).toHaveLength(1);
+      expect(replies[0]!.m!.text).toContain("triaged with 2 other groups");
+    }
+  });
+
+  describe("on a clock the test moves", () => {
+    // The gather wait and a member's late check run on setTimeout and Date.now: fake timers drive both.
+    beforeEach(() => void vi.useFakeTimers());
+    // What a timer starts runs on promises: let those settle before looking.
+    const flush = async () => {
+      for (let i = 0; i < 200; i++) await Promise.resolve();
+    };
+
+    it("waits until no firing joined for quietSec, and no longer than windowSec", async () => {
+      const quiet = loadConfig(env, () => cfgYaml.replace("burst: { quietSec: 0 }", "burst: { quietSec: 10, windowSec: 60 }"));
+      try {
+        const runs = fakeRuns([]);
+        const t = new TriageService({ cfg: quiet, runs, slack: fakeSlack().slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+        const posts = storm(4);
+        await t.onAlert(posts[0]!);
+        // Joins at 3 s, 6 s and 14 s: the counts at 0, 10 and 20 s differ, the one at 30 s doesn't.
+        for (const [ms, e] of [[3000, posts[1]], [3000, posts[2]], [8000, posts[3]]] as const) {
+          await vi.advanceTimersByTimeAsync(ms);
+          await t.onAlert(e!);
+        }
+        await vi.advanceTimersByTimeAsync(15_000); // 29 s
+        await flush();
+        expect(runs.inputs).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(1000); // 30 s
+        await flush();
+        expect(runs.inputs[0]!.context!.groups).toHaveLength(4);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      const capped = loadConfig(env, () => cfgYaml.replace("burst: { quietSec: 0 }", "burst: { quietSec: 10, windowSec: 30 }"));
+      vi.useFakeTimers();
+      try {
+        const { lines, log: rec } = recordingLog();
+        const runs = fakeRuns([]);
+        const t = new TriageService({ cfg: capped, runs, slack: fakeSlack().slack, registry: new MemoryTriageRegistry(), log: rec, now: () => at });
+        const posts = storm(7);
+        await t.onAlert(posts[0]!);
+        // A firing every 5 s (at 4, 9, ... 29 s) never lets the burst go quiet: the window ends the wait at 30 s.
+        await vi.advanceTimersByTimeAsync(4000);
+        for (const e of posts.slice(1)) {
+          await t.onAlert(e);
+          await vi.advanceTimersByTimeAsync(5000);
+        }
+        await flush();
+        expect(runs.inputs[0]!.context!.groups).toHaveLength(7);
+        expect(lines.find(([m]) => m === "triage: burst gathered")![1]).toMatchObject({ groups: 7, waitedMs: 30_000 });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("triages a member's firing itself when its leader never gathers the burst, and a late leader leaves it be", async () => {
+      try {
+        const { lines, log: rec } = recordingLog();
+        const registry = new MemoryTriageRegistry(); // shared, as Redis is across Pods
+        // The leader's Pod hangs on its first post (as one that died would) until the test lets it go on.
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        const leaderSlack = fakeSlack();
+        const stuck: TriageSlack = { ...leaderSlack.slack, reply: async (...a) => (await gate, leaderSlack.slack.reply(...a)) };
+        const leaderRuns = fakeRuns([]);
+        const pod1 = new TriageService({ cfg, runs: leaderRuns, slack: stuck, registry, log, now: () => at });
+        const memberRuns = fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "kept" }) }]);
+        const { slack, calls } = fakeSlack();
+        const pod2 = new TriageService({ cfg, runs: memberRuns, slack, registry, log: rec, now: () => at });
+        const [leader, member] = storm(2);
+        await pod1.onAlert(leader!);
+        await pod2.onAlert(member!);
+        await vi.advanceTimersByTimeAsync(179_000); // the window (120 s) plus the grace (60 s), less a second
+        await flush();
+        expect(memberRuns.inputs).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(1000);
+        await flush();
+        expect(leaderRuns.inputs).toHaveLength(0);
+        expect(memberRuns.inputs).toHaveLength(2);
+        expect(memberRuns.inputs[0]!.context!.groups).toBeUndefined();
+        expect(lines.some(([m]) => m === "triage: burst never gathered; triaging the firing alone")).toBe(true);
+        expect(blockText(calls.filter((c) => c.op === "update").at(-1)!.m!)).toContain("*Real alert*");
+
+        // The leader was only slow: it gathers now, but the member's own triage stays in the member's thread.
+        release();
+        await vi.advanceTimersByTimeAsync(10);
+        await flush();
+        expect(leaderRuns.inputs).toHaveLength(2);
+        expect(leaderSlack.calls.some((c) => c.m?.text.includes("triaged with"))).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+});
+
 /** An incoming webhook's post of another tool's alert: it links to no O2. */
 const grafanaPost = (over: Record<string, unknown> = {}) => ({
   type: "message",
@@ -838,7 +1175,7 @@ describe("triage command", () => {
     await t.onCommand(asked());
     await settle(t);
     expect(runs.inputs).toHaveLength(2);
-    expect(calls.at(-1)).toMatchObject({ op: "notice", user: "U7", text: expect.stringContaining("triaged above") });
+    expect(calls.at(-1)).toMatchObject({ op: "notice", user: "U7", text: expect.stringContaining("triaged already: see my reply above") });
 
     await t.onCommand(asked({ again: true }));
     await settle(t);
@@ -929,6 +1266,7 @@ describe("triage config", () => {
   it("needs channels, platforms with orgs whose servers exist, one org per server, and the triage entry's packs", () => {
     expect(() => loadConfig(env, () => "triage: { enabled: true }")).toThrow(/at least one channel[\s\S]*at least one O2 platform[\s\S]*entry's skill packs/);
     expect(() => loadConfig(env, () => `${cfgYaml}\n  firstLook: { maxSteps: 99 }`)).toThrow(/agent.maxSteps/);
+    expect(() => loadConfig(env, () => cfgYaml.replace("burst: { quietSec: 0 }", "burst: { quietSec: 200 }"))).toThrow(/must not exceed triage.burst.windowSec/);
     expect(() => loadConfig(env, () => `${cfgYaml}  channelLanguages: { C9: zh }\n`)).toThrow(/"C9"\s*\],\s*"message": "not one of triage.channels"/);
     expect(() => loadConfig(env, () => cfgYaml.replace("{ default: o2 }", "{ default: nope }"))).toThrow(/MCP server .*nope.* is not in mcp.servers/);
     expect(() => loadConfig(env, () => cfgYaml.replace("{ default: o2live }", "{ default: o2 }"))).toThrow(/MCP server .*o2.* already queries org default of https:\/\/o2.example.com/);

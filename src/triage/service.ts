@@ -9,15 +9,19 @@ import { firingKey, parseAlertEvent, type AlertEvent } from "./event.js";
 import { Ledger, type Evidence } from "./ledger.js";
 import { evidenceUrl, type Shortener } from "./links.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, type TriageOutput } from "./output.js";
-import { POSTING, type AlertThread, type Snapshot, type TriageRegistry } from "./registry.js";
-import { citedIds, ratingThanks, renderFailed, renderNoFirstLook, renderPending, renderTriage, type EvidenceRef, type Lang, type Rendered } from "./render.js";
+import { POSTING, type AlertThread, type BurstMember, type Snapshot, type TriageRegistry } from "./registry.js";
+import { citedIds, ratingThanks, renderFailed, renderGrouped, renderNoFirstLook, renderPending, renderTriage, type EvidenceRef, type Lang, type Rendered } from "./render.js";
 import { messageText, type SlackMessageLike } from "./slack.js";
 import { parseAlertMessage, type AlertMessage } from "./text.js";
 
-/** How a triage was started: the alert message's text when the caller has it, and whether a person asked for it. */
+/**
+ * How a triage was started: the alert message's text when the caller has it, whether a person asked for it, and
+ * whether the firing may join its alert's burst (triage.burst: O2's own posts only, never a request).
+ */
 interface RunOptions {
   message?: string;
   requested?: boolean;
+  burst?: boolean;
 }
 
 /**
@@ -41,6 +45,8 @@ export interface TriageSlack {
   update(channel: string, ts: string, m: Rendered): Promise<void>;
   /** A message as Slack returns it, metadata included (best effort: undefined when it can't be read). */
   message(channel: string, ts: string): Promise<SlackMessageLike | undefined>;
+  /** A link to a message, for the replies that point to it. */
+  permalink(channel: string, ts: string): Promise<string | undefined>;
   /** A line only `user` sees, in the thread. */
   notice(channel: string, threadTs: string, user: string, text: string): Promise<void>;
 }
@@ -82,6 +88,14 @@ const MESSAGE_CHARS = 6000;
 const RECORD_OUTPUT_CHARS = 4000;
 /** Links shortened per reply; the reply shows fewer (SHOWN_EVIDENCE), a later citation keeps its long link. */
 const MAX_LINKED = 12;
+/** Groups of a burst listed for the model; a storm across hundreds of pods would otherwise fill the context. */
+const MODEL_GROUPS = 100;
+/**
+ * How long past the burst's window a member gives its leader to gather the burst before it triages its own firing:
+ * the leader's Pod may have died, or Redis failed it over to the Pod's own state. The margin covers the leader's
+ * paced first post and its link.
+ */
+const MEMBER_GRACE_MS = 60_000;
 
 const NOTES = [
   "This answer goes to the alert's Slack thread through submit_output: code writes the message from it, so the skill's Slack form and its link rules don't apply.",
@@ -128,6 +142,12 @@ const TEXT_NOTE =
 const requestNote = (status: string) =>
   `Someone in the alert's thread asked for this triage after the alert was posted${status === "firing" ? "" : `; the alert is ${status} now: triage the firing that started at its onset, and say how it ended`}.`;
 
+const burstNote = (n: number, listed: number) =>
+  `This alert fired for ${n} groups at once: \`groups\` in <page_context> lists ${listed < n ? `the first ${listed} groups'` : "each group's"} labels (\`alert.group_labels\` is the first's). Triage them together in one answer: say which groups are affected, which share a cause and which differ, naming groups by their labels.`;
+
+/** A burst's key: the alert, on its platform and org. */
+const burstKey = (e: Pick<AlertEvent, "baseUrl" | "org" | "alertId">) => `${e.baseUrl}|${e.org}/${e.alertId}`;
+
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms).unref());
 
 // `<record key>|up|down`, then the triage's traceparent on buttons that carry it.
@@ -141,6 +161,8 @@ const RATING = /^(triage\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9_-]+-[0-9a-f]{16})\|(up|d
  */
 export class TriageService {
   private inflight = new Set<Promise<void>>();
+  /** Set by drain(): a burst member's late check no longer starts a triage on a Pod that is going away. */
+  private stopping = false;
 
   constructor(private o: TriageOptions) {}
 
@@ -198,7 +220,7 @@ export class TriageService {
     if (!this.o.cfg.triage.enabled) return;
     await this.o.registry.markExact({ channel: e.channel, ts: e.ts });
     const server = this.serverFor(e, via);
-    if (server) await this.start(e, server);
+    if (server) await this.start(e, server, { burst: true });
   }
 
   /**
@@ -285,7 +307,7 @@ export class TriageService {
     const firing = c.again ? `${firingKey(e)}#again:${c.ts}` : firingKey(e);
     this.o.log.info({ channel: c.channel, ts: c.threadTs, user: c.user, again: c.again, identity: e.identity, firing }, "triage requested");
     const mine = (await this.o.registry.threads(firing)).find((x) => x.channel === c.channel && x.ts === c.threadTs);
-    if (mine?.reply) return say(mine.reply === POSTING ? "I'm triaging this alert already." : "This alert is triaged above; `triage again` runs a new triage.");
+    if (mine?.reply) return say(mine.reply === POSTING ? "I'm triaging this alert already." : "This alert is triaged already: see my reply above; `triage again` runs a new triage.");
     await this.start(e, server, { message: messageText(raw), requested: true }, firing);
   }
 
@@ -311,18 +333,94 @@ export class TriageService {
     return undefined;
   }
 
-  /** Joins the event's thread to its firing; the first thread's caller runs the triage, any other catches up. */
+  /**
+   * Joins the event's thread to its firing; the first thread's caller runs the triage, any other catches up. A firing
+   * that joins its alert's burst (triage.burst) as a member gets the short reply instead of a triage of its own.
+   */
   private async start(e: AlertEvent, server: string, run: RunOptions = {}, firing = firingKey(e)): Promise<void> {
     const thread = { channel: e.channel, ts: e.ts };
     await this.o.registry.join(firing, thread);
     const ctx = { channel: e.channel, ts: e.ts, firing };
     if (await this.o.registry.claim(firing)) {
+      const b = this.o.cfg.triage.burst;
+      const member = { firing, channel: e.channel, groupKey: e.groupKey, labels: e.groupLabels };
+      const leader = run.burst && b.enabled ? await this.o.registry.joinBurst(burstKey(e), member, b.windowSec * 1000) : firing;
+      if (leader !== firing) {
+        this.o.log.info({ ...ctx, alert: e.alertName, leader }, "triage: firing joined a burst");
+        // Before anything else: a thread of this firing in another channel (catchUp) shows it, not "looking into".
+        await this.o.registry.publish(firing, { seq: 0, rendered: renderGrouped(undefined, undefined, this.langOf(e.channel)) });
+        this.background(this.member(e, firing, leader, server), ctx);
+        return;
+      }
       this.o.log.info({ ...ctx, alert: e.alertName }, "triage: firing claimed");
       this.background(this.triage(e, firing, server, run), ctx);
     } else {
       this.o.log.info({ ...ctx, alert: e.alertName }, "triage: another thread of a firing under triage");
       this.background(this.catchUp(firing, thread), ctx);
     }
+  }
+
+  /**
+   * A burst member's firing; its other threads already show the short reply's wording (start() published it). A
+   * member that joins after the leader gathered the burst posts its short reply from here; one that joined before is
+   * the leader's to post, and is seen: it joined before reading the mark, and the leader reads the members after
+   * setting it. If the mark never comes (the leader's Pod died before gathering, or Redis failed one side over to its
+   * own state), the member triages its own firing.
+   */
+  private async member(e: AlertEvent, firing: string, leader: string, server: string): Promise<void> {
+    const lang = this.langOf(e.channel);
+    const b = await this.o.registry.burst(leader);
+    // The other group keys: a re-fire of a group already in the burst counts none.
+    if (b.gathered) return this.show(firing, 1, renderGrouped(new Set(b.members.map((m) => m.groupKey)).size - 1, b.link, lang));
+    // One check, once the leader must have gathered, outside the triages drain() waits for: a Pod shutting down
+    // doesn't wait out the window for it, and skips it.
+    const check = async () => {
+      if (this.stopping || (await this.o.registry.burst(leader)).gathered) return;
+      this.o.log.warn({ channel: e.channel, ts: e.ts, firing, leader }, "triage: burst never gathered; triaging the firing alone");
+      await this.triage(e, firing, server, {});
+    };
+    setTimeout(() => this.background(check(), { channel: e.channel, ts: e.ts, firing }), this.o.cfg.triage.burst.windowSec * 1000 + MEMBER_GRACE_MS).unref();
+  }
+
+  /**
+   * The leader's wait for its burst: until no firing has joined for quietSec, at most windowSec. Then the burst is
+   * marked gathered with the link to this triage's reply, and every member so far gets the short reply (in the
+   * background: the Slack pacing spaces posts a second apart per channel, and the runs needn't wait for them).
+   */
+  private async gather(e: AlertEvent, firing: string): Promise<void> {
+    const { windowSec, quietSec } = this.o.cfg.triage.burst;
+    const started = Date.now();
+    const end = started + windowSec * 1000;
+    let seen = -1;
+    for (;;) {
+      const n = (await this.o.registry.burst(firing)).members.length;
+      if (n === seen || Date.now() >= end) break;
+      seen = n;
+      await sleep(Math.min(quietSec * 1000, end - Date.now()));
+    }
+    const mine = (await this.o.registry.threads(firing)).find((t) => t.channel === e.channel && t.ts === e.ts);
+    const linkTs = mine?.reply && mine.reply !== POSTING ? mine.reply : e.ts;
+    const link = await this.o.slack.permalink(e.channel, linkTs).catch((err: unknown) => {
+      this.o.log.warn({ err, firing, channel: e.channel, ts: linkTs }, "triage: link not read");
+      return undefined;
+    });
+    await this.o.registry.gathered(firing, link);
+    const { members } = await this.o.registry.burst(firing);
+    const others = new Set([e.groupKey, ...members.map((m) => m.groupKey)]).size - 1;
+    this.o.log.info({ channel: e.channel, ts: e.ts, firing, groups: others + 1, waitedMs: Date.now() - started }, "triage: burst gathered");
+    const post = async (m: BurstMember) => {
+      // Past the placeholder, the member showed its own reply, or triages itself (it found no mark in time): leave it.
+      if (((await this.o.registry.snapshot(m.firing))?.seq ?? 0) >= 1) return;
+      await this.show(m.firing, 1, renderGrouped(others, link, this.langOf(m.channel)));
+    };
+    const replies = members.filter((m) => m.firing !== firing).map(post);
+    if (replies.length) this.background(Promise.all(replies).then(() => {}), { firing });
+  }
+
+  /** The groups a burst's reply names: the leader's, then each member's, one per group key; its labels, else its key. */
+  private async groupsOf(e: AlertEvent, firing: string): Promise<{ groupKey: string; labels: Record<string, string> }[]> {
+    const all = [{ groupKey: e.groupKey, labels: e.groupLabels }, ...(await this.o.registry.burst(firing)).members];
+    return [...new Map(all.map((g) => [g.groupKey, { groupKey: g.groupKey, labels: Object.keys(g.labels).length ? g.labels : { group_key: g.groupKey } }])).values()];
   }
 
   /**
@@ -395,38 +493,59 @@ export class TriageService {
       await this.show(firing, 1, renderPending(lang));
       triageEvent(span, "reply.pending");
       this.o.log.info({ channel: e.channel, ts: e.ts, alert: e.alertName, identity: e.identity, firing, record: key, traceId: spanTraceId(span) }, "triage started");
+      const burst = run.burst && this.o.cfg.triage.burst.enabled;
+      if (burst) await this.gather(e, firing);
+      // Read at each run's start: the full run also covers firings that joined after the first look began.
+      const groupsNow = async () => (burst ? await this.groupsOf(e, firing) : [{ groupKey: e.groupKey, labels: e.groupLabels }]);
+      let groups = await groupsNow();
       const message = run.message ?? (await this.o.slack.message(e.channel, e.ts).then((m) => (m ? messageText(m) : undefined), () => undefined));
       const at = (us: number) => new Date(Math.floor(us / 1000)).toISOString();
       const alert =
         e.identity === "o2"
           ? { name: e.alertName, id: e.alertId, org: e.org, status: e.status, group_labels: e.groupLabels, priority: e.priority, onset: at(e.firingStartedAt), o2_base_url: e.baseUrl }
           : { name: e.alertName, identity: "text", org: e.org, first_posted_at: at(e.firingStartedAt), posted_at: at(Math.round(Number(e.ts) * 1e6)), o2_base_url: e.baseUrl };
-      const context: Record<string, unknown> = { alert, ...(message && { message: message.slice(0, MESSAGE_CHARS) }) };
-      end.input = JSON.stringify(context);
-      const notes = [
+      type Groups = typeof groups;
+      const contextFor = (gs: Groups): Record<string, unknown> => ({
+        alert,
+        ...(gs.length > 1 && { groups: gs.slice(0, MODEL_GROUPS).map((g) => g.labels) }),
+        ...(message && { message: message.slice(0, MESSAGE_CHARS) }),
+      });
+      const notesFor = (gs: Groups, extra: string[] = []) => [
         ...NOTES,
         ...(LANGUAGE_NOTE[lang] ? [LANGUAGE_NOTE[lang]!] : []),
         ...(e.identity === "text" ? [TEXT_NOTE] : []),
         ...(run.requested ? [requestNote(e.status)] : []),
+        ...(gs.length > 1 ? [burstNote(gs.length, Math.min(gs.length, MODEL_GROUPS))] : []),
+        ...extra,
         `The alert's org is ${e.org}; query it with the ${server}__ tools.`,
       ];
-      const base = { source: "triage" as const, sessionId, notes, mcp: { only: [server] }, ...(traceparent && { traceparent }) };
+      const context = contextFor(groups);
+      end.input = JSON.stringify(context);
+      const base = { source: "triage" as const, sessionId, mcp: { only: [server] }, ...(traceparent && { traceparent }) };
       const orgOf = (s: string) => (s === server ? e.org : undefined);
       const started = this.now();
       const phases: Record<string, PhaseRecord> = {};
 
       const ids = { firing, record: key };
-      const first = await this.phase({ ...base, phase: "first_look", question: FIRST_LOOK, context, outputSchema: FIRST_LOOK_SCHEMA, budget: this.o.cfg.triage.firstLook }, orgOf, ids);
+      const first = await this.phase({ ...base, notes: notesFor(groups), phase: "first_look", question: FIRST_LOOK, context, outputSchema: FIRST_LOOK_SCHEMA, budget: this.o.cfg.triage.firstLook }, orgOf, ids);
+      const firstGroups = groups;
       if (first) {
         phases.firstLook = first.record;
         end.phases.first_look = first.record.state;
       }
       const firstOut = first?.record.output;
-      const firstShown = firstOut && renderTriage({ out: firstOut, refs: await this.refs(firstOut, first!.ledger, e.baseUrl), lang, phase: { kind: "first_look" } });
+      const firstShown = firstOut && renderTriage({ out: firstOut, refs: await this.refs(firstOut, first!.ledger, e.baseUrl), lang, phase: { kind: "first_look" }, groups: groups.map((g) => g.labels) });
       await this.show(firing, 2, firstShown || renderNoFirstLook(lang));
       triageEvent(span, "reply.first_look", { "neotags.triage.shown": firstOut ? "first_look" : "none" });
 
-      const full = await this.phase({ ...base, phase: "full", question: FULL, context: { ...context, ...(firstOut && { first_look: firstOut }) }, outputSchema: FULL_SCHEMA }, orgOf, ids);
+      // The full run is the last to see the burst: from here the alert's next firings lead a burst of their own,
+      // instead of being named in a reply no run looked at.
+      if (burst) await this.o.registry.closeBurst(burstKey(e), firing);
+      groups = await groupsNow();
+      const fullContext = contextFor(groups);
+      end.input = JSON.stringify(fullContext);
+      const joined = groups.length > firstGroups.length ? [`The first look saw ${firstGroups.length} of these groups; the others joined the burst after it started, so check them yourself.`] : [];
+      const full = await this.phase({ ...base, notes: notesFor(groups, joined), phase: "full", question: FULL, context: { ...fullContext, ...(firstOut && { first_look: firstOut }) }, outputSchema: FULL_SCHEMA }, orgOf, ids);
       if (full) {
         phases.full = full.record;
         end.phases.full = full.record.state;
@@ -435,14 +554,16 @@ export class TriageService {
       const done = this.now();
       const rating = { ratingKey: key, ...(traceparent && { ratingTrace: traceparent }) };
       const onset = { onsetUs: e.firingStartedAt, identity: e.identity };
+      end.groupKeys = groups.map((g) => g.groupKey);
+      const shownGroups = groups.map((g) => g.labels);
       let final: Rendered;
       if (fullOut) {
         const footer = { ...onset, queries: full!.record.toolCalls, seconds: Math.round(full!.record.durationMs / 1000) };
-        final = renderTriage({ out: fullOut, refs: await this.refs(fullOut, full!.ledger, e.baseUrl), lang, phase: { kind: "full", at: done }, ...rating, footer });
+        final = renderTriage({ out: fullOut, refs: await this.refs(fullOut, full!.ledger, e.baseUrl), lang, phase: { kind: "full", at: done }, ...rating, footer, groups: shownGroups });
       } else if (firstOut) {
         // The first look stays up, said to be all there is; it can still be rated.
         const footer = { ...onset, queries: first!.record.toolCalls, seconds: Math.round(first!.record.durationMs / 1000), unfinished: full?.record.reason ?? "not started" };
-        final = renderTriage({ out: firstOut, refs: await this.refs(firstOut, first!.ledger, e.baseUrl), lang, phase: { kind: "full", at: done }, ...rating, footer });
+        final = renderTriage({ out: firstOut, refs: await this.refs(firstOut, first!.ledger, e.baseUrl), lang, phase: { kind: "full", at: done }, ...rating, footer, groups: shownGroups });
       } else {
         end.reason = full?.record.reason ?? first?.record.reason ?? "the runs didn't start";
         final = renderFailed(end.reason, lang);
@@ -465,6 +586,7 @@ export class TriageService {
         alert: e,
         firing,
         threads: all,
+        ...(groups.length > 1 && { groups }),
         startedAt: started.toISOString(),
         endedAt: this.now().toISOString(),
         ...(this.o.version && { version: this.o.version }),
@@ -568,8 +690,9 @@ export class TriageService {
     return ratingThanks(rating, this.langOf(where.channel));
   }
 
-  /** Waits for the triages under way (each ends when its runs do: the RunManager drains them). */
+  /** Waits for the triages under way (each ends when its runs do: the RunManager drains them). Called at shutdown. */
   async drain(timeoutMs: number): Promise<boolean> {
+    this.stopping = true;
     // A text alert's background wait starts its triage as another background task: wait until none is left.
     const deadline = Date.now() + timeoutMs;
     while (this.inflight.size) {

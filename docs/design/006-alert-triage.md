@@ -1,6 +1,6 @@
 # neotags — Design 006: Alert triage in the alert's Slack thread
 
-Status: **step 1 built** (§11), steps 2 to 4 designed · Date: 2026-12-07
+Status: **step 1 built** (§11), step 2's alert bursts built (§11), the rest of steps 2 to 4 designed · Date: 2026-12-09
 
 When an OpenObserve (O2) alert fires, the bot posts a first look in the alert's Slack thread within minutes and
 replaces it with a full triage when the investigation ends. It groups related alerts deterministically, remembers
@@ -320,6 +320,33 @@ What step 1 implements, and where it differs from §2 to §7:
   the final one. The registry (threads, replies, the latest rendered state, the claim) is in Redis when configured,
   else in the Pod, for 24 hours; while Redis fails a Pod falls back to its own, so a firing may be triaged twice,
   never not at all.
+- **Alert bursts** (step 2's first part, `triage.burst`): a multi-dimensional O2 alert posts one message per firing
+  group, so one alert can post dozens at once (on 2026-12-09 two alerts posted 38 within 22 seconds, and 38 triages
+  queued behind the shared `agent.concurrency` pool while Slack rate-limited the replies). The first firing of an
+  alert (its platform, org and alert id) claims a burst for `windowSec` (default 120); the alert's later firings in
+  the window join it instead of starting a triage. The leader posts its reply at once, then waits until no firing
+  has joined for `quietSec` (default 10, at most the window) before the first look, so its runs get every group's
+  labels (`groups` in the context, the first 100; and a note to say which groups are affected, which share a cause
+  and which differ). The full run reads the groups again when it starts, so firings that joined during the first
+  look are in it too, with a note that the first look didn't see them. Then the burst closes: the alert's later
+  firings lead a burst and a triage of their own, so a reply names only groups a run looked at. Different alerts
+  are never one burst, however close together.
+  After the wait the leader marks the burst gathered with a link to its reply (`chat.getPermalink`), and each
+  member's thread gets one short reply, "triaged with N other groups of this alert: see the triage" (N counts other
+  group keys; a re-fire of a group already in the burst says so instead). A firing that joins after the gathering
+  posts that reply itself (it joins before reading the mark, and the leader reads the members after setting it, so
+  none is missed); until then a member's other threads show the short reply's wording, not "looking into this
+  alert". A member that sees no mark within the window plus a minute (the leader's Pod died before gathering, or
+  Redis failed one side over to its own state) triages its own firing, and a leader that gathers later leaves it be.
+  A leader that dies after gathering takes the burst's triage with it, as a firing's triage dies with its Pod; the
+  member's check is in memory, so it is lost too if the member's Pod restarts first. The triage reply names the
+  groups under the verdict: the labels they share once, then each group by the labels that tell it apart, as many as
+  fit (at most 20), then a count of the rest. Only O2's own posts form bursts: text alerts have no alert id (their
+  title window already joins them), and `@bot triage` triages the thread's firing alone. A burst is in the registry
+  with the firing (Redis across Pods). The bot's posts are spaced a second apart per channel
+  (`src/triage/slack.ts`), Slack's rate for `chat.postMessage`, so a burst's replies queue instead of being retried
+  after a rate limit; the pacing is per Pod, and edits aren't paced (`chat.update` has no per-channel limit). Bursts
+  group firings of one alert only; incident groups across alerts (§3) are still to come.
 - **First look**: a short agent run (`triage.firstLook`, default 10 steps and 150 s) with the triage packs and
   tools, not phase 0's fixed queries plus a tool-less call. The skill already does phase 0's checks first, and a
   deterministic facts pack is what step 2's fingerprint needs; it comes with step 2.
@@ -358,7 +385,8 @@ What step 1 implements, and where it differs from §2 to §7:
   traced as a `triage.rate` span in the triage's trace. Reasons, the comment modal and reactions are later.
 - **Traces**: one trace per triage, for evals. Its root span `triage` carries the record key, the firing, the
   alert (name, id, org, status, priority, identity), whether it was requested, and at the end each run's state,
-  the verdict, confidence, urgency and revision, the outcome and the thread count; events mark each reply shown.
+  the verdict, confidence, urgency and revision, the outcome, the thread count, and the group count and group keys
+  (`neotags.triage.groups`, `neotags.triage.group_keys`: one, unless a burst); events mark each reply shown.
   Under it are both runs' `invoke_agent triage` (`neotags.run.phase` `first_look` or `full`), each with its
   `chat` spans (one per model round, its reasoning as a `reasoning` part of `gen_ai.output.messages`) and
   `execute_tool` spans (arguments, results, the evidence id line), and the ratings' `triage.rate`. With
@@ -373,9 +401,12 @@ What step 1 implements, and where it differs from §2 to §7:
      status not firing, a re-fire, platform or org not listed); for a post read as text, `triage: post not read as
      text` with why (it has metadata, text alerts off, bot not listed, resolved, no platform link, its metadata
      event arrived).
-  4. *Claim*: `triage: firing claimed`, or `triage: another thread of a firing under triage`.
-  5. *Runs*: `triage started` (with the trace id), then `triage: run finished` per phase (state, reason, run id,
-     steps, tool calls, whether it answered), or `triage run not started` with the run manager's code.
+  4. *Claim*: `triage: firing claimed`, `triage: firing joined a burst` (with its `leader`), or `triage: another
+     thread of a firing under triage`; `triage: burst never gathered; triaging the firing alone` (warn) for a member
+     whose leader never gathered.
+  5. *Runs*: `triage started` (with the trace id), `triage: burst gathered` (groups, `waitedMs`), then `triage: run
+     finished` per phase (state, reason, run id, steps, tool calls, whether it answered), or `triage run not
+     started` with the run manager's code.
   6. *Replies*: `triage: reply posted` per thread, `triage: reply not posted` / `triage: reply update failed` (warn).
   7. *End*: `triage done` (verdict, threads, trace id), or `triage failed` (error).
 
@@ -385,4 +416,5 @@ What step 1 implements, and where it differs from §2 to §7:
   hash of the firing key, so every Pod and thread names the same record): the alert event, the threads and their
   replies, the skill packs' versions, the triage's trace id, each run's id, trace id, state, timing, its whole
   output and its evidence (each evidence entry's tool output capped at 4000 characters). Without a bucket, records
-  and ratings are only logged. A bucket policy that allows only `jobs/` must allow `triage/` too.
+  and ratings are only logged. A bucket policy that allows only `jobs/` must allow `triage/` too. A burst's record
+  also lists its `groups` (group key and labels).
