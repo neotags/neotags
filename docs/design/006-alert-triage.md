@@ -340,12 +340,15 @@ What step 1 implements, and where it differs from §2 to §7:
   shortened through O2's short-URL API (`…/api/<org>/short`, the MCP server's own headers); a link that can't be is
   kept long, and one too long to put inline is only in the references. The link checker is step 4.
 - **Reply** (`src/triage/render.ts`): posted at once ("looking into this alert"), replaced by the first look, then
-  by the full triage with "updated HH:MM UTC · first look kept / revised / overturned". It reads top down: a badge
-  (verdict, urgency, confidence, state) with a one- or two-sentence summary; one line each for the problem, the
-  cause (or "undetermined", what was ruled out and the check that decides it) and the impact, and the rule only
-  when it is at fault; up to 3 next steps; the references, numbered links in order of first citation (`[1]` in the
-  text is the same link). The first look shows the badge, summary, problem and references. If the full run gives no
-  result, the first look stays, marked as all there is; if neither does, the reply says to triage by hand.
+  by the full triage with "updated HH:MM UTC · first look kept / revised / overturned". It reads top down: the
+  verdict in bold, then its urgency, confidence and state in small grey text (a context block), then the summary
+  (`Summary:` / `结论：`); one line each for the problem, the cause (or "undetermined", what was ruled out and the
+  check that decides it) and the impact, and the rule only when it is at fault; up to 3 next steps; the
+  references, numbered links in order of first citation (`[1]` in the text is the same link). Labels end with
+  their colon inside the bold (`*问题：*`): Slack ends bold only before a space or ASCII punctuation, so a
+  full-width colon after the closing `*` breaks it. The first look shows the verdict, details, summary, problem
+  and references. If the full run gives no result, the first look stays, marked as all there is; if neither
+  does, the reply says to triage by hand.
 - **Language**: `triage.language` (`en`, `zh`), or `triage.channelLanguages[<channel>]` for the channel the triage
   started in. Code writes its labels in it and the model its text (metric, host, query and id names as they are).
   A firing in channels of different languages gets one reply, in the first channel's.

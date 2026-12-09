@@ -126,16 +126,19 @@ describe("renderTriage", () => {
     ["E3", { fallbackLabel: "GetAlert" }],
   ]);
 
-  it("puts the verdict and summary first, then one line each, with evidence only as numbered links", () => {
+  it("puts the verdict, its details in grey and the summary first, then one line each, with evidence only as numbered links", () => {
     const r = renderTriage({ out: out({ rule: "fires on one sample [E2]" }), refs, lang: "en", phase: FULL_AT });
-    const [status, head, lines, actions, references] = r.blocks as { text?: { text: string }; elements?: { text: string }[] }[];
+    const [status, verdict, details, summary, lines, actions, references] = r.blocks as { type: string; text?: { text: string }; elements?: { text: string }[] }[];
     expect(status!.elements![0]!.text).toBe(":mag: *Triage* · updated 09:41 UTC");
-    expect(head!.text!.text).toBe(
-      ":link: *Duplicate* · Watch · confidence high · normal since 2026-12-06 09:40 UTC\nSame OOM &lt;event&gt; as CollectorOOMKilled &amp; co. <https://o2.example.com/web/short/abc?org_identifier=default|[1]>",
+    expect(verdict!.text!.text).toBe(":link: *Duplicate*");
+    expect(details!.type).toBe("context");
+    expect(details!.elements![0]!.text).toBe("Watch · confidence high · normal since 2026-12-06 09:40 UTC");
+    expect(summary!.text!.text).toBe(
+      "*Summary:* Same OOM &lt;event&gt; as CollectorOOMKilled &amp; co. <https://o2.example.com/web/short/abc?org_identifier=default|[1]>",
     );
     // E9 is no query of this run: its citation is dropped. E2's link is too long to put inline.
     expect(lines!.text!.text).toBe(
-      "*Problem*: collector restarted 3 times on c1 since 09:30 UTC <https://o2.example.com/web/short/abc?org_identifier=default|[1]>\n*Cause*: node OOM from joint-dpa pods without limits <https://o2.example.com/web/short/abc?org_identifier=default|[1]>\n*Impact*: none found\n*Rule*: fires on one sample [2]",
+      "*Problem:* collector restarted 3 times on c1 since 09:30 UTC <https://o2.example.com/web/short/abc?org_identifier=default|[1]>\n*Cause:* node OOM from joint-dpa pods without limits <https://o2.example.com/web/short/abc?org_identifier=default|[1]>\n*Impact:* none found\n*Rule:* fires on one sample [2]",
     );
     expect(actions!.text!.text).toBe("*Next steps*\n• Set memory limits (workload owners)");
     expect(references!.elements!.map((e) => e.text)).toEqual([
@@ -148,7 +151,7 @@ describe("renderTriage", () => {
 
   it("leaves out the rule when it fits, and numbers listed evidence nobody cited after the cited", () => {
     const t = blockText(renderTriage({ out: out({ evidence: [{ id: "E3", label: "the rule" }, { id: "E1", label: "SystemOOM events" }] }), refs, lang: "en", phase: FULL_AT }));
-    expect(t).not.toContain("*Rule*");
+    expect(t).not.toContain("*Rule:*");
     expect(t).toContain("[2] the rule");
     expect(t).not.toContain("<undefined");
   });
@@ -156,8 +159,8 @@ describe("renderTriage", () => {
   it("shows the first look short: the verdict, summary, problem and references, no actions or buttons", () => {
     const t = blockText(renderTriage({ out: out(), refs, lang: "en", phase: { kind: "first_look" }, ratingKey: "triage/2026-12-06/C1-0123456789abcdef" }));
     expect(t).toContain("*First look* · investigating further");
-    expect(t).toContain("*Problem*");
-    expect(t).not.toContain("*Cause*");
+    expect(t).toContain("*Problem:*");
+    expect(t).not.toContain("*Cause:*");
     expect(t).not.toContain("Next steps");
     expect(t).not.toContain("triage.rate");
   });
@@ -172,7 +175,8 @@ describe("renderTriage", () => {
       footer: { queries: 12, seconds: 40, onsetUs: 1796549774980630, identity: "o2" },
     });
     const t = blockText(r);
-    for (const s of [":red_circle: *真实告警* · 立即处理 · 置信度高", "*问题*：", "*原因*：", "*影响*：", "*建议*", "• Set memory limits（workload owners）", "*参考*", "09:41 UTC 更新 · 首轮结论已修正", "12 次查询 · 40 秒 · 触发 2026-12-06 09:36 UTC", "👍 有帮助"]) {
+    // Slack ends *bold* only before a space or ASCII punctuation: the full-width colon goes inside it.
+    for (const s of [":red_circle: *真实告警*", "立即处理 · 置信度高", "*结论：* ", "*问题：* ", "*原因：* ", "*影响：* ", "*建议*", "• Set memory limits（workload owners）", "*参考*", "09:41 UTC 更新 · 首轮结论已修正", "12 次查询 · 40 秒 · 触发 2026-12-06 09:36 UTC", "👍 有帮助"]) {
       expect(t).toContain(s);
     }
     expect(r.text).toMatch(/^真实告警 · 立即处理: /);
@@ -212,8 +216,8 @@ describe("renderTriage", () => {
     const long = new Map(Array.from({ length: 8 }, (_, i) => [`E${i + 1}`, { url: `https://o2.example.com/web/logs?q=${String(i).repeat(260)}`, fallbackLabel: "SQL" }]));
     const cites = "[E1][E2][E3][E4][E5][E6][E7][E8]";
     const many = out({ problem: `p ${cites}`, cause: `c ${cites}`, impact: `i ${cites}`, evidence: [] });
-    const lines = (renderTriage({ out: many, refs: long, lang: "en", phase: FULL_AT }).blocks[2] as { text: { text: string } }).text.text;
-    expect(lines).toBe(`*Problem*: p [1][2][3][4][5][6][7][8]\n*Cause*: c [1][2][3][4][5][6][7][8]\n*Impact*: i [1][2][3][4][5][6][7][8]`);
+    const lines = (renderTriage({ out: many, refs: long, lang: "en", phase: FULL_AT }).blocks[4] as { text: { text: string } }).text.text;
+    expect(lines).toBe(`*Problem:* p [1][2][3][4][5][6][7][8]\n*Cause:* c [1][2][3][4][5][6][7][8]\n*Impact:* i [1][2][3][4][5][6][7][8]`);
   });
 });
 
