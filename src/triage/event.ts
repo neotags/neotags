@@ -87,3 +87,18 @@ export function parseAlertEvent(event: unknown): AlertEvent | undefined {
     edited: kind === "message_metadata_updated",
   };
 }
+
+/**
+ * Why an event that carries `o2_alert` metadata isn't an alert event (`parseAlertEvent` returns undefined): the
+ * payload fields that fail, or a missing channel or ts. Undefined for events without `o2_alert` metadata (other
+ * apps' messages, which are not ours to report) and for ones that parse.
+ */
+export function alertEventIssue(event: unknown): string | undefined {
+  if (typeof event !== "object" || event === null) return undefined;
+  const e = event as Record<string, unknown>;
+  const meta = e.metadata as { event_type?: unknown; event_payload?: unknown } | undefined;
+  if (meta?.event_type !== ALERT_EVENT_TYPE) return undefined;
+  if (typeof e.channel_id !== "string" || typeof e.message_ts !== "string") return "no channel_id or message_ts";
+  const p = payloadSchema.safeParse(meta.event_payload);
+  return p.success ? undefined : p.error.issues.map((i) => `${i.path.join(".") || "payload"}: ${i.message}`).join("; ");
+}

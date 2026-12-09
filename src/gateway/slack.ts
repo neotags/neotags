@@ -4,8 +4,8 @@ import type { Config } from "../config/index.js";
 import { authorize } from "../guardrails/policy.js";
 import type { Router } from "../router/index.js";
 import { createSlackReader, type SlackReader, type SlackWebApi } from "../tools/slack.js";
-import { parseAlertEvent, type AlertEvent } from "../triage/event.js";
-import { TRIAGE_COMMAND, type TriageCommand } from "../triage/service.js";
+import { ALERT_EVENT_TYPE, alertEventIssue, parseAlertEvent, type AlertEvent } from "../triage/event.js";
+import { TRIAGE_COMMAND, type EventVia, type TriageCommand } from "../triage/service.js";
 import { parseAlertMessage, type AlertMessage } from "../triage/text.js";
 import type { Notifier, ReplyTarget, Task } from "../task.js";
 import { Dedupe, type EventDedupe } from "./dedupe.js";
@@ -24,8 +24,8 @@ export interface SlackDeps {
 
 /** Alert triage's entry points (src/triage/service.ts); read on each event, since triage starts after the gateway. */
 export interface TriageHooks {
-  onAlert(e: AlertEvent): Promise<void>;
-  onMessage(m: AlertMessage): Promise<void>;
+  onAlert(e: AlertEvent, via?: EventVia): Promise<void>;
+  onMessage(m: AlertMessage, via?: EventVia): Promise<void>;
   onCommand(c: TriageCommand): Promise<void>;
   onRate(value: string, user: string, where: { channel: string; messageTs?: string }): Promise<string | undefined>;
 }
@@ -173,13 +173,17 @@ export function createSlack(
     const eventId = (body as { event_id?: string }).event_id ?? `${event.channel}:${event.ts}`;
     const user = event.user;
     if (!user || !context.botUserId) return;
-    if (await dedupe.isDuplicate(eventId)) return;
     const text = stripMention(event.text, context.botUserId);
-
     // `@bot triage` in an alert's thread in a triage channel: not a task, the triage service answers it.
     const command = TRIAGE_COMMAND.exec(text);
     const hooks = triage();
-    if (command && hooks && event.thread_ts && event.thread_ts !== event.ts && cfg.triage.channels.includes(event.channel)) {
+    const isTriage = !!(command && hooks && event.thread_ts && event.thread_ts !== event.ts && cfg.triage.channels.includes(event.channel));
+    if (await dedupe.isDuplicate(eventId)) {
+      if (isTriage) log.info({ type: "app_mention", eventId, retry: context.retryNum, channel: event.channel, ts: event.thread_ts, user }, "triage: slack event delivered again");
+      return;
+    }
+
+    if (isTriage && command && hooks && event.thread_ts) {
       const decision = authorize({ allowedChannels: cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers }, event.channel, user);
       if (!decision.ok) {
         log.info({ eventId, user, channel: event.channel, reason: decision.reason }, "denied");
@@ -187,6 +191,7 @@ export function createSlack(
         return;
       }
       const c: TriageCommand = { channel: event.channel, threadTs: event.thread_ts, ts: event.ts, user, again: !!command[1] };
+      log.info({ type: "app_mention", eventId, retry: context.retryNum, channel: event.channel, ts: event.thread_ts, user }, "triage: slack event");
       await safely("triage", () => hooks.onCommand(c), { eventId });
       return;
     }
@@ -212,8 +217,16 @@ export function createSlack(
       const alert = hooks ? parseAlertMessage(event) : undefined;
       if (!hooks || !alert) return;
       const eventId = (body as { event_id?: string }).event_id ?? `message:${alert.channel}:${alert.ts}`;
-      if (await dedupe.isDuplicate(eventId)) return;
-      await safely("triage", () => hooks.onMessage(alert), { eventId });
+      const via: EventVia = { type: "message", eventId, ...(context.retryNum !== undefined && { retry: context.retryNum }) };
+      // Layer 1 of a triage's trail: Slack delivered the post. Only in triage channels: other bots' posts elsewhere
+      // are no concern of triage.
+      const inTriage = cfg.triage.channels.includes(alert.channel);
+      if (inTriage) log.info({ ...via, channel: alert.channel, ts: alert.ts, botId: alert.botId }, "triage: slack event");
+      if (await dedupe.isDuplicate(eventId)) {
+        if (inTriage) log.info({ ...via, channel: alert.channel, ts: alert.ts }, "triage: slack event delivered again");
+        return;
+      }
+      await safely("triage", () => hooks.onMessage(alert, via), { eventId });
       return;
     }
     const eventId = (body as { event_id?: string }).event_id ?? `${e.channel}:${e.ts}`;
@@ -234,14 +247,26 @@ export function createSlack(
   // O2's alert posts and their edits carry `o2_alert` message metadata (docs/design/006-alert-triage.md §2); the app
   // subscribes to that event type only. Not a task: triage posts its own reply (src/triage/), after its own checks.
   for (const type of ["message_metadata_posted", "message_metadata_updated"] as const) {
-    app.event(type, async ({ event, body }) => {
+    app.event(type, async ({ event, body, context }) => {
       const hooks = triage();
       if (!hooks) return;
+      const raw = event as { channel_id?: string; message_ts?: string; metadata?: { event_type?: string } };
+      // Only o2_alert events are ours; another app's metadata is no concern of the bot's.
+      if (raw.metadata?.event_type !== ALERT_EVENT_TYPE) return;
+      const eventId = (body as { event_id?: string }).event_id ?? `${type}:${raw.channel_id}:${raw.message_ts}`;
+      const via: EventVia = { type, eventId, ...(context.retryNum !== undefined && { retry: context.retryNum }) };
+      // Layer 1 of a triage's trail: Slack delivered the post's metadata event.
+      log.info({ ...via, channel: raw.channel_id, ts: raw.message_ts }, "triage: slack event");
       const alert = parseAlertEvent(event);
-      if (!alert) return;
-      const eventId = (body as { event_id?: string }).event_id ?? `${type}:${alert.channel}:${alert.ts}`;
-      if (await dedupe.isDuplicate(eventId)) return;
-      await safely("triage", () => hooks.onAlert(alert), { eventId });
+      if (!alert) {
+        log.warn({ ...via, channel: raw.channel_id, ts: raw.message_ts, issue: alertEventIssue(event) }, "triage: o2_alert event not read");
+        return;
+      }
+      if (await dedupe.isDuplicate(eventId)) {
+        log.info({ ...via, channel: alert.channel, ts: alert.ts }, "triage: slack event delivered again");
+        return;
+      }
+      await safely("triage", () => hooks.onAlert(alert, via), { eventId });
     });
   }
 

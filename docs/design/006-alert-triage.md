@@ -363,6 +363,24 @@ What step 1 implements, and where it differs from §2 to §7:
   `chat` spans (one per model round, its reasoning as a `reasoning` part of `gen_ai.output.messages`) and
   `execute_tool` spans (arguments, results, the evidence id line), and the ratings' `triage.rate`. With
   `telemetry.captureContent` the root also has the alert context the runs got and the answer shown.
+- **Logs**: every layer an alert passes through logs one line, with the post's `channel` and `ts` (and Slack's
+  `eventId` and `retry`, then the `firing` and the `traceId`), so `grep <ts>` in the Pod's log shows how far a post
+  got. In order:
+  1. *Delivery* (gateway): `triage: slack event` for each `o2_alert` metadata event, each bot post in a triage
+     channel, and each `@bot triage`; `triage: slack event delivered again` for a duplicate.
+  2. *Read* (gateway): `triage: o2_alert event not read` (warn) with the payload fields that fail.
+  3. *Decision*: `triage: alert event`, or `triage: alert not triaged` with why (not a triage channel, an edit,
+     status not firing, a re-fire, platform or org not listed); for a post read as text, `triage: post not read as
+     text` with why (it has metadata, text alerts off, bot not listed, resolved, no platform link, its metadata
+     event arrived).
+  4. *Claim*: `triage: firing claimed`, or `triage: another thread of a firing under triage`.
+  5. *Runs*: `triage started` (with the trace id), then `triage: run finished` per phase (state, reason, run id,
+     steps, tool calls, whether it answered), or `triage run not started` with the run manager's code.
+  6. *Replies*: `triage: reply posted` per thread, `triage: reply not posted` / `triage: reply update failed` (warn).
+  7. *End*: `triage done` (verdict, threads, trace id), or `triage failed` (error).
+
+  No `triage: slack event` for a post means Slack never delivered it to this Pod; a line that stops at a layer
+  names the layer.
 - **Run record**: `triage/<YYYY-MM-DD>/<alert id>-<hash>/run.json` in `artifacts.s3` (the firing's start day and a
   hash of the firing key, so every Pod and thread names the same record): the alert event, the threads and their
   replies, the skill packs' versions, the triage's trace id, each run's id, trace id, state, timing, its whole

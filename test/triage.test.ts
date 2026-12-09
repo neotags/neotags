@@ -7,7 +7,7 @@ import { loadConfig } from "../src/config/index.js";
 import { MemoryTriageRegistry } from "../src/triage/registry.js";
 import type { RunHandle, SubmitResult } from "../src/runs/manager.js";
 import type { RunInput, RunObserver, RunResult } from "../src/runs/types.js";
-import { parseAlertEvent, type AlertEvent } from "../src/triage/event.js";
+import { alertEventIssue, parseAlertEvent, type AlertEvent } from "../src/triage/event.js";
 import { Ledger, logsLink } from "../src/triage/ledger.js";
 import { evidenceUrl, metricsLink, o2Shortener } from "../src/triage/links.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, SHOWN_ACTIONS, SHOWN_CHARS, SHOWN_EVIDENCE, type TriageOutput } from "../src/triage/output.js";
@@ -73,6 +73,15 @@ describe("parseAlertEvent", () => {
     expect(parseAlertEvent(slackEvent(payload({ org: "../etc" })))).toBeUndefined();
     expect(parseAlertEvent(slackEvent(payload({ status: "pending" })))).toBeUndefined();
     expect(parseAlertEvent(null)).toBeUndefined();
+  });
+
+  // A post that fails the schema is dropped; the gateway logs why, so a lost triage is never silent.
+  it("says why an o2_alert event isn't read, and nothing for other apps' metadata", () => {
+    expect(alertEventIssue(slackEvent(payload()))).toBeUndefined();
+    expect(alertEventIssue(slackEvent(payload({ status: "pending", org: "../etc" })))).toMatch(/^org: .+; status: .+$/);
+    expect(alertEventIssue({ ...slackEvent(payload()), channel_id: undefined })).toBe("no channel_id or message_ts");
+    expect(alertEventIssue({ ...slackEvent(payload()), metadata: { event_type: "task_created", event_payload: {} } })).toBeUndefined();
+    expect(alertEventIssue(null)).toBeUndefined();
   });
 });
 
@@ -379,7 +388,52 @@ async function settle(t: TriageService) {
   expect(await t.drain(1000)).toBe(true);
 }
 
+/** A real logger whose lines are kept: `[msg, fields]`. */
+function recordingLog() {
+  const lines: [string, Record<string, unknown>][] = [];
+  const log = pino({ level: "info" }, { write: (s: string) => void lines.push([JSON.parse(s).msg, JSON.parse(s)]) });
+  return { lines, log };
+}
+
 describe("TriageService", () => {
+  // Every o2_alert event leaves a line, so a post moose skipped and one it never got can be told apart.
+  it("logs each alert event and why one isn't triaged", async () => {
+    const { lines, log: rec } = recordingLog();
+    const runs = fakeRuns([{ output: out() }, { output: out({ revision: "kept" }) }]);
+    const t = new TriageService({ cfg, runs, slack: fakeSlack().slack, registry: new MemoryTriageRegistry(), log: rec, now: () => at });
+    const ev = (p: Record<string, unknown>, type?: string, ts?: string) => ({ ...parseAlertEvent(slackEvent(payload(p), type))!, ...(ts && { ts }) });
+    await t.onAlert(ev({ status: "resolved" }, undefined, "1796549775.000001"));
+    await t.onAlert(ev({}, "message_metadata_updated", "1796549775.000002"));
+    await t.onAlert(ev({ refire_count: 2 }, undefined, "1796549775.000003"));
+    await t.onAlert({ ...ev({}), channel: "C9" });
+    await t.onAlert(ev({ base_url: "https://other.example.com/" }, undefined, "1796549775.000004"));
+    await t.onAlert(ev({}));
+    await settle(t);
+    const skipped = lines.filter(([m]) => m === "triage: alert not triaged").map(([, f]) => f.why);
+    expect(skipped).toEqual(["status resolved", "an edit of the post", "a re-fire of a firing", "channel not in triage.channels", "O2 platform not in triage.platforms"]);
+    expect(lines.find(([m]) => m === "triage: alert event")?.[1]).toMatchObject({ channel: "C1", ts: alert.ts, status: "firing", edited: false, refireCount: 0 });
+    expect(runs.inputs).toHaveLength(2);
+    // The triaged post's trail, layer by layer, all on its firing.
+    const firing = lines.find(([m]) => m === "triage: firing claimed")![1].firing;
+    const trail = lines.filter(([, f]) => f.firing === firing).map(([m, f]) => (m === "triage: run finished" ? `${m} ${f.phase} ${f.state}` : m));
+    expect(trail).toEqual(["triage: firing claimed", "triage: reply posted", "triage started", "triage: run finished first_look done", "triage: run finished full done", "triage done"]);
+    const traceId = lines.find(([m]) => m === "triage started")![1].traceId;
+    expect(traceId).toMatch(/^[0-9a-f]{32}$/);
+    expect(lines.find(([m]) => m === "triage done")![1].traceId).toBe(traceId);
+  });
+
+  it("keeps a failed reply edit on the firing's trail", async () => {
+    const { lines, log: rec } = recordingLog();
+    const base = fakeSlack().slack;
+    const slack: TriageSlack = { ...base, update: async () => Promise.reject(new Error("msg_too_long")) };
+    const t = new TriageService({ cfg, runs: fakeRuns([{ output: out() }, { output: out({ revision: "kept" }) }]), slack, registry: new MemoryTriageRegistry(), log: rec, now: () => at });
+    await t.onAlert(alert);
+    await settle(t);
+    const failed = lines.filter(([m]) => m === "triage: reply update failed").map(([, f]) => f);
+    expect(failed).toHaveLength(2); // the first look and the final reply
+    expect(failed[0]).toMatchObject({ channel: "C1", ts: alert.ts, replyTs: "1796549800.000100", firing: lines.find(([m]) => m === "triage: firing claimed")![1].firing });
+  });
+
   const at = new Date("2026-12-06T09:37:00Z");
 
   it("posts at once, then the first look, then the full triage in the same reply, and records both runs", async () => {
@@ -691,7 +745,8 @@ describe("TriageService", () => {
     it("leaves alone another tool's post, one its o2_alert metadata marked, another bot's post and a recovery", async () => {
       const runs = twoRuns();
       const { slack, calls } = fakeSlack();
-      const t = new TriageService({ cfg: textCfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+      const { lines, log: rec } = recordingLog();
+      const t = new TriageService({ cfg: textCfg, runs, slack, registry: new MemoryTriageRegistry(), log: rec, now: () => at });
       await t.onAlert(alert);
       await t.onMessage(parseAlertMessage(grafanaPost({ ts: "1796652900.000001" }))!);
       await t.onMessage(parseAlertMessage(o2Post({ ts: alert.ts }))!);
@@ -702,6 +757,14 @@ describe("TriageService", () => {
       expect(runs.inputs).toHaveLength(2);
       expect(runs.inputs[0]!.context).toMatchObject({ alert: { id: alert.alertId } });
       expect(calls.filter((c) => c.op === "reply")).toHaveLength(1);
+      // Each post says why it wasn't read as text.
+      expect(lines.filter(([m]) => m === "triage: post not read as text").map(([, f]) => f.why)).toEqual([
+        "no link to a platform in triage.platforms",
+        "bot not in triage.textAlerts.bots",
+        "a resolved post",
+        "it carries o2_alert metadata",
+        "its o2_alert metadata event arrived",
+      ]);
     });
 
     it("queries the platform and org a post links to", async () => {
