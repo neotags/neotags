@@ -26,10 +26,11 @@ const payloadSchema = z.object({
  * One alert post or edit, as the bot received it: where the message is and which firing it shows. `identity` says
  * where that comes from: `o2`, O2's `o2_alert` metadata (exact); `text`, the message text of a post without it
  * (src/triage/text.ts): then `alertId` is empty, `groupKey` is the normalized title and `firingStartedAt` the time
- * of the first post of the title in its window.
+ * of the first post of the title in its window; `request`, a thread someone asked to triage that doesn't start
+ * with an alert: `alertId` is empty, `groupKey` names the thread and `firingStartedAt` is its first message's time.
  */
 export interface AlertEvent {
-  identity: "o2" | "text";
+  identity: "o2" | "text" | "request";
   channel: string;
   /** The alert message's ts: its thread is where the triage goes. */
   ts: string;

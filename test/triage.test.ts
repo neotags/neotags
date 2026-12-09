@@ -365,8 +365,8 @@ function fakeRuns(plans: ({ output?: TriageOutput; state?: RunResult["state"]; r
   };
 }
 
-/** Slack as triage sees it; `posts` are the messages `message()` returns, by `<channel>/<ts>`. */
-function fakeSlack(posts: Record<string, SlackMessageLike> = {}) {
+/** Slack as triage sees it; `posts` are the messages `message()` returns, `threads` the replies, by `<channel>/<ts>`. */
+function fakeSlack(posts: Record<string, SlackMessageLike> = {}, threads: Record<string, SlackMessageLike[]> = {}) {
   const calls: { op: string; channel: string; ts: string; m?: Rendered; metadata?: unknown; text?: string; user?: string }[] = [];
   let replies = 0;
   const slack: TriageSlack = {
@@ -379,6 +379,9 @@ function fakeSlack(posts: Record<string, SlackMessageLike> = {}) {
     },
     async message(channel, ts) {
       return posts[`${channel}/${ts}`] ?? { text: "*[obs]_CollectorRestarted* is firing\nImpact: ..." };
+    },
+    async replies(channel, threadTs) {
+      return threads[`${channel}/${threadTs}`] ?? [];
     },
     async permalink(channel, ts) {
       return `https://example.slack.com/archives/${channel}/p${ts.replace(".", "")}`;
@@ -929,7 +932,7 @@ describe("alert bursts", () => {
         postEphemeral: async () => ({}),
         getPermalink: async () => ({ permalink: replyLink }),
       },
-      conversations: { history: async () => ({ messages: [] }) },
+      conversations: { history: async () => ({ messages: [] }), replies: async () => ({ messages: [] }) },
     };
     // A 50 ms gap on the real clock: the pacer sleeps with node:timers/promises, which vitest's fake timers don't drive.
     const s = triageSlack(api, 50);
@@ -1198,18 +1201,68 @@ describe("triage command", () => {
     expect(runs.inputs[0]!.context).toMatchObject({ alert: { identity: "text", name: "[critical] [obs]_CollectorRestarted on kube_pod_container_status_restarts_total" } });
   });
 
-  it("says why when the thread doesn't start with an alert it triages", async () => {
-    const runs = fakeRuns([]);
-    const other = posted(payload({ base_url: "https://o2-other.example.com/" }));
-    const { slack, calls } = fakeSlack({ "C1/1.1": { ts: "1.1", text: "can someone look at this?" }, "C1/2.2": { ...other, ts: "2.2" }, "C1/3.3": { ...grafanaPost({ ts: "3.3" }) } });
-    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
-    for (const threadTs of ["1.1", "2.2", "3.3"]) await t.onCommand(asked({ threadTs }));
+  it("triages a thread that doesn't start with an alert as the issue it reports, with the replies before the request", async () => {
+    const runs = twoRuns();
+    const threadTs = "1796755000.000100";
+    const notice = { ts: threadTs, bot_id: "BMOOSE1", text: ":warning: Routine `o2-alert-digest` delivered without the classify run's result\n• Step: `classify`" };
+    const replies = [
+      { ts: "1796755100.000001", user: "U5", text: "what does it mean?" },
+      { ts: "1796755200.000001", bot_id: "BOTHER1", text: "" },
+      { ts: "1796755300.000001", user: "U7", text: "<@UBOT> triage" },
+      { ts: "1796755400.000001", user: "U6", text: "the root cause is ..." },
+    ];
+    const { lines, log: rec } = recordingLog();
+    const { slack, calls } = fakeSlack({ [`C1/${threadTs}`]: notice }, { [`C1/${threadTs}`]: replies });
+    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log: rec, now: () => at });
+    await t.onCommand(asked({ threadTs }));
     await settle(t);
-    expect(runs.inputs).toHaveLength(0);
-    expect(calls.map((c) => c.text)).toEqual([
-      expect.stringContaining("doesn't start with an alert post"),
+    expect(runs.inputs).toHaveLength(2);
+    // Queried in the first platform's org; only the replies before the request, the empty one left out.
+    expect(runs.inputs[0]!.mcp).toEqual({ only: ["o2"] });
+    expect(runs.inputs[0]!.context).toEqual({
+      alert: { identity: "request", org: "default", posted_at: "2026-12-08T18:36:40.000Z", o2_base_url: BASE },
+      message: expect.stringContaining("delivered without the classify run's result"),
+      thread: [{ at: "2026-12-08T18:38:20.000Z", from: "user U5", text: "what does it mean?" }],
+    });
+    expect(runs.inputs[0]!.question).toMatch(/^Triage the issue the Slack thread/);
+    expect(runs.inputs[1]!.question).toMatch(/what drove it, not only what failed/);
+    const notes = runs.inputs[0]!.notes!.join("\n");
+    expect(notes).toContain("doesn't start with an O2 alert");
+    expect(notes).not.toContain("after the alert was posted");
+    const final = blockText(calls.at(-1)!.m!);
+    expect(final).toContain("not an alert, triaged on request");
+    expect(final).toMatch(/triage\/2026-12-08\/request-[0-9a-f]{16}\|up/);
+    expect(lines.find(([m]) => m === "triage requested")![1]).toMatchObject({ identity: "request", ts: threadTs });
+  });
+
+  it("triages a thread on request in the org its first message links to", async () => {
+    const runs = twoRuns();
+    const { slack } = fakeSlack({ "C1/1.1": { ts: "1.1", user: "U5", text: `errors on <${LIVE}/web/logs?org_identifier=default|this query> since 9:00` } });
+    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    await t.onCommand(asked({ threadTs: "1.1" }));
+    await settle(t);
+    expect(runs.inputs.map((i) => i.mcp)).toEqual([{ only: ["o2live"] }, { only: ["o2live"] }]);
+    expect(runs.inputs[0]!.context).toMatchObject({ alert: { identity: "request", o2_base_url: LIVE } });
+  });
+
+  it("says and logs why a request starts no triage", async () => {
+    const runs = fakeRuns([{ output: out() }, { output: out() }]);
+    const other = posted(payload({ base_url: "https://o2-other.example.com/" }));
+    const { lines, log: rec } = recordingLog();
+    const { slack, calls } = fakeSlack({ "C1/2.2": { ...other, ts: "2.2" }, [`C1/${alert.ts}`]: posted(payload()) });
+    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log: rec, now: () => at });
+    await t.onCommand(asked({ threadTs: "2.2" }));
+    await t.onCommand(asked());
+    await settle(t);
+    await t.onCommand(asked());
+    expect(runs.inputs).toHaveLength(2);
+    expect(calls.filter((c) => c.op === "notice").map((c) => c.text)).toEqual([
       expect.stringContaining("I don't triage alerts from https://o2-other.example.com"),
-      expect.stringContaining("doesn't link to an O2 I triage"),
+      expect.stringContaining("This thread is triaged already"),
+    ]);
+    expect(lines.filter(([m]) => m === "triage: request not triaged").map(([, f]) => [f.ts, f.why])).toEqual([
+      ["2.2", "O2 platform not in triage.platforms"],
+      [alert.ts, "triaged already"],
     ]);
   });
 
@@ -1271,6 +1324,8 @@ describe("triage config", () => {
     expect(() => loadConfig(env, () => cfgYaml.replace("{ default: o2 }", "{ default: nope }"))).toThrow(/MCP server .*nope.* is not in mcp.servers/);
     expect(() => loadConfig(env, () => cfgYaml.replace("{ default: o2live }", "{ default: o2 }"))).toThrow(/MCP server .*o2.* already queries org default of https:\/\/o2.example.com/);
     expect(() => loadConfig(env, () => cfgYaml.replace(LIVE, BASE))).toThrow(/platform https:\/\/o2.example.com is listed twice/);
+    expect(() => loadConfig(env, () => `${cfgYaml}  requestOrg: { baseUrl: ${LIVE}, org: other }\n`)).toThrow(/org other of https:\/\/o2-live.example.com is not in triage.platforms/);
+    expect(loadConfig(env, () => `${cfgYaml}  requestOrg: { baseUrl: ${LIVE}/, org: default }\n`).triage.requestOrg).toEqual({ baseUrl: LIVE, org: "default" });
     expect(() => loadConfig(env, () => cfgYaml.replace("{ default: o2live }", "{}"))).toThrow(/a platform needs at least one org/);
     expect(cfg.triage.platforms[0]!.baseUrl).toBe(BASE);
     expect(cfg.agent.wallClockSec.triage).toBe(600);

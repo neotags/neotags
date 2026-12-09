@@ -105,7 +105,8 @@ export class PiAgentRunner implements AgentRunner {
       throw new RunError(new ModelUnavailableError(chain, last).message, "model_unavailable");
     }
     const { step, lease } = picked;
-    const stats = { steps: 0, toolCalls: 0, usage: { inputTokens: 0, outputTokens: 0 }, model: step.model.id, ...(step.effort && { effort: step.effort }) };
+    const usage = { inputTokens: 0, outputTokens: 0, stopReasons: {} as Record<string, number>, maxResponseOutputTokens: 0, maxOutputTokens: step.model.maxTokens };
+    const stats = { steps: 0, toolCalls: 0, usage, model: step.model.id, ...(step.effort && { effort: step.effort }) };
 
     const packs = input.packs ?? o.entries[input.source] ?? [];
     // A routine's packs bound what its run may read, not only what it may execute: its read_skill tools and system
@@ -256,8 +257,11 @@ export class PiAgentRunner implements AgentRunner {
         case "message_end": {
           const m = ev.message as AssistantMessage;
           if (m.role !== "assistant") break;
-          stats.usage.inputTokens += m.usage?.input ?? 0;
-          stats.usage.outputTokens += m.usage?.output ?? 0;
+          const out = m.usage?.output ?? 0;
+          usage.inputTokens += m.usage?.input ?? 0;
+          usage.outputTokens += out;
+          usage.maxResponseOutputTokens = Math.max(usage.maxResponseOutputTokens, out);
+          usage.stopReasons[m.stopReason] = (usage.stopReasons[m.stopReason] ?? 0) + 1;
           if (m.stopReason !== "error" && m.stopReason !== "aborted") answered = true;
           break;
         }
