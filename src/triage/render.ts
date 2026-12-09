@@ -30,6 +30,8 @@ interface Labels {
   unfinished: (reason: string) => string;
   helpful: string;
   notHelpful: string;
+  groups: (n: number) => string;
+  grouped: (others: number, link?: string) => string;
 }
 
 const LABELS: Record<Lang, Labels> = {
@@ -56,6 +58,8 @@ const LABELS: Record<Lang, Labels> = {
     unfinished: (why) => `the full triage didn't finish (${why}): this is the first look`,
     helpful: "👍 Helpful",
     notHelpful: "👎 Not helpful",
+    groups: (n) => `*Groups (${n}):*`,
+    grouped: (n, link) => `:link: *Triage* · triaged with ${n} other ${n === 1 ? "group" : "groups"} of this alert${link ? `: <${link}|see the triage>` : ", in the thread of its first post"}`,
   },
   zh: {
     verdict: { real: ":red_circle: *真实告警*", false_positive: ":white_check_mark: *误报*", duplicate: ":link: *重复告警*", unconfirmed: ":grey_question: *未确认*" },
@@ -80,6 +84,8 @@ const LABELS: Record<Lang, Labels> = {
     unfinished: (why) => `完整分析未完成（${why}），以上为初步结论`,
     helpful: "👍 有帮助",
     notHelpful: "👎 没帮助",
+    groups: (n) => `*分组（${n}）：*`,
+    grouped: (n, link) => `:link: *Triage* · 与本告警的其他 ${n} 个分组一起分析${link ? `：<${link}|查看分析>` : "，见其首条告警的线程"}`,
   },
 };
 
@@ -88,6 +94,8 @@ const SECTION_CHARS = 3000;
 const CONTEXT_CHARS = 2000;
 /** Longest link put inline after a claim; a longer one (an unshortened query) is only in the references. */
 const INLINE_URL_CHARS = 300;
+/** Groups of a burst the reply names; the rest are counted. */
+const SHOWN_GROUPS = 20;
 
 /** mrkdwn control characters in text the model or the alert wrote. */
 export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -190,7 +198,7 @@ export function citedIds(out: TriageOutput): string[] {
  * references as numbered links to O2; the footer and the rating buttons. The first look shows the badge, summary,
  * problem and references. Evidence appears only as links: the queries themselves are in O2 and in the record.
  * `ratingKey` is the run record's key the ratings are stored under; `ratingTrace`, the triage's traceparent, puts each
- * rating in the triage's trace.
+ * rating in the triage's trace. `groups`, the labels of each firing group of a burst, are named under the verdict.
  */
 export function renderTriage(o: {
   out: TriageOutput;
@@ -200,6 +208,7 @@ export function renderTriage(o: {
   ratingKey?: string;
   ratingTrace?: string;
   footer?: TriageFooter;
+  groups?: Record<string, string>[];
 }): Rendered {
   const { out, phase } = o;
   const L = LABELS[o.lang];
@@ -217,7 +226,9 @@ export function renderTriage(o: {
     if (out.duplicate_of) h.push(`${label(L.duplicateOf)}${esc(cut(out.duplicate_of, SHOWN_CHARS.duplicate_of))}`);
     return h.join("\n");
   };
-  const blocks: unknown[] = [context(status), section(L.verdict[out.verdict]), context(details), linked(summary)];
+  const blocks: unknown[] = [context(status), section(L.verdict[out.verdict]), context(details)];
+  if (o.groups && o.groups.length > 1) blocks.push(context(`${L.groups(o.groups.length)} ${esc(groupsLine(o.groups))}`));
+  blocks.push(linked(summary));
 
   const lines = (inline: boolean) => {
     const line = (l: string, s: string, n: number) => `${label(l)}${c.text(s, n, inline)}`;
@@ -263,6 +274,30 @@ export function renderTriage(o: {
 function footerText(L: Labels, f: TriageFooter): string {
   const onset = f.identity === "o2" ? L.onset(utc(f.onsetUs)) : L.firstPosted(utc(f.onsetUs));
   return f.unfinished ? `${L.unfinished(esc(cut(f.unfinished, 200)))} · ${onset}` : `${L.queries(f.queries, f.seconds)} · ${onset}`;
+}
+
+/**
+ * A burst's groups in one line: the labels all of them share, once, then each group by the labels that tell it apart
+ * (`cluster=c1 · pod=p1, pod=p2`), the first SHOWN_GROUPS of them.
+ */
+export function groupsLine(groups: Record<string, string>[]): string {
+  const keys = [...new Set(groups.flatMap((g) => Object.keys(g)))];
+  const shared = keys.filter((k) => groups.every((g) => g[k] !== undefined && g[k] === groups[0]![k]));
+  const varying = keys.filter((k) => !shared.includes(k));
+  const pairs = (g: Record<string, string>, ks: string[]) =>
+    ks
+      .filter((k) => g[k] !== undefined)
+      .map((k) => `${k}=${g[k]}`)
+      .join(" ");
+  const more = groups.length - SHOWN_GROUPS;
+  const each = groups.slice(0, SHOWN_GROUPS).map((g) => pairs(g, varying) || "–").join(", ") + (more > 0 ? `, +${more}` : "");
+  return [pairs(groups[0] ?? {}, shared), each].filter(Boolean).join(" · ");
+}
+
+/** A burst member's reply: its group was triaged with the burst's first firing, at `link`. */
+export function renderGrouped(others: number, link: string | undefined, lang: Lang): Rendered {
+  const t = LABELS[lang].grouped(others, link);
+  return { text: t.replace(/^:link: /, "").replace(/<([^|>]+)\|([^>]+)>/, "$2").replace(/\*/g, ""), blocks: [context(t)] };
 }
 
 /** The reply before any answer: posted at once, so the thread shows the alert is being looked at. */

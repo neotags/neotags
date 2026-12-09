@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { Rendered } from "./render.js";
 import type { TriageSlack } from "./service.js";
 
@@ -7,6 +8,7 @@ export interface TriageWebApi {
     postMessage(a: { channel: string; thread_ts: string; text: string; blocks: unknown[]; metadata: unknown; unfurl_links: false }): Promise<{ ts?: string }>;
     update(a: { channel: string; ts: string; text: string; blocks: unknown[] }): Promise<unknown>;
     postEphemeral(a: { channel: string; user: string; thread_ts: string; text: string }): Promise<unknown>;
+    getPermalink(a: { channel: string; message_ts: string }): Promise<{ permalink?: string }>;
   };
   conversations: {
     history(a: { channel: string; latest: string; oldest: string; inclusive: true; limit: 1; include_all_metadata: true }): Promise<{ messages?: SlackMessageLike[] }>;
@@ -42,15 +44,35 @@ export function messageText(m: SlackMessageLike): string {
   return parts.join("\n");
 }
 
-export function triageSlack(api: TriageWebApi): TriageSlack {
+/** Slack takes about one message per second per channel (chat.postMessage; short bursts aside). */
+export const CHANNEL_GAP_MS = 1000;
+
+/**
+ * Triage's Slack, with its posts and edits spaced `gapMs` apart per channel: a burst's replies (one per firing
+ * group, dozens at once) queue here instead of being refused for the rate limit and retried by the client.
+ */
+export function triageSlack(api: TriageWebApi, gapMs = CHANNEL_GAP_MS): TriageSlack {
+  // Each channel's next free slot; only triage channels ever get one, so the map stays small.
+  const next = new Map<string, number>();
+  const turn = async (channel: string) => {
+    const now = Date.now();
+    const at = Math.max(now, next.get(channel) ?? 0);
+    next.set(channel, at + gapMs);
+    if (at > now) await delay(at - now, undefined, { ref: false });
+  };
   return {
     async reply(channel: string, threadTs: string, m: Rendered, metadata) {
+      await turn(channel);
       const r = await api.chat.postMessage({ channel, thread_ts: threadTs, text: m.text, blocks: m.blocks, metadata, unfurl_links: false });
       if (!r.ts) throw new Error("chat.postMessage returned no ts");
       return r.ts;
     },
     async update(channel: string, ts: string, m: Rendered) {
+      await turn(channel);
       await api.chat.update({ channel, ts, text: m.text, blocks: m.blocks });
+    },
+    async permalink(channel: string, ts: string) {
+      return (await api.chat.getPermalink({ channel, message_ts: ts })).permalink;
     },
     async message(channel: string, ts: string) {
       const r = await api.conversations.history({ channel, latest: ts, oldest: ts, inclusive: true, limit: 1, include_all_metadata: true });

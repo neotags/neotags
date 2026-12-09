@@ -132,6 +132,11 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #     windowMin: 60               # posts of one title within this are one firing
 #     graceSec: 5                 # wait for a post's metadata event before reading it as text
 #   firstLook: { maxSteps: 6, wallClockSec: 150 }   # the short run posted first; the full run then replaces it
+#   burst:                        # an alert storm: one alert's firings (one per group) posted together, one triage
+#     enabled: true
+#     windowSec: 120              # the alert's firings within this of its first join that firing's triage
+#     quietSec: 10                # the triage starts once no firing has joined for this long (at most windowSec);
+#                                 # the other firings' threads get a short reply linking to it
 #                                 # run records and 👍/👎 ratings: artifacts.s3 under triage/ (else only logged)
 # routines:                       # by name (lowercase, digits, dashes; at most 52): the CronJob's name. Each one is
 #                                 # checked in full at startup, enabled or not; unknown keys are refused

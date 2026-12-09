@@ -248,6 +248,24 @@ describe.runIf(url)("shared state on Redis", () => {
     await new Promise((r) => setTimeout(r, 400));
     expect(await pod2.firstSeen("k", 300, 300)).toBe(300);
   });
+
+  it("lets the first firing of an alert lead its burst on any Pod, shares its members and mark, and opens a new window after it", async () => {
+    const b = bot();
+    const pod1 = new RedisTriageRegistry(await client(b), quiet);
+    const pod2 = new RedisTriageRegistry(await client(b), quiet);
+    const m = (firing: string) => ({ firing, channel: "C1", groupKey: `pod=${firing}`, labels: { pod: firing } });
+    expect(await pod1.joinBurst("default/A1", m("f1"), 300)).toBe("f1");
+    expect(await pod2.joinBurst("default/A1", m("f2"), 300)).toBe("f1");
+    expect(await pod2.joinBurst("default/A2", m("g1"), 300)).toBe("g1");
+    expect(await pod2.burst("f1")).toEqual({ members: [m("f2")], gathered: false });
+    await pod1.gathered("f1", "https://example.slack.com/archives/C1/p1");
+    expect(await pod2.burst("f1")).toEqual({ members: [m("f2")], gathered: true, link: "https://example.slack.com/archives/C1/p1" });
+    await pod2.gathered("g1", undefined);
+    expect(await pod1.burst("g1")).toEqual({ members: [], gathered: true });
+    // Redis expires the key on its own clock: fake timers can't advance it.
+    await new Promise((r) => setTimeout(r, 400));
+    expect(await pod2.joinBurst("default/A1", m("f3"), 300)).toBe("f3");
+  });
 });
 
 describe("shared state without a reachable Redis", () => {
