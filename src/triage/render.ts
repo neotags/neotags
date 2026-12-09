@@ -295,8 +295,10 @@ export function groupsLine(groups: Record<string, string>[], budget = CONTEXT_CH
       .filter((k) => g[k] !== undefined)
       .map((k) => `${k}=${g[k]}`)
       .join(" ");
-  // Cut before escaping, so a cut never splits an entity; the shared labels get at most half the line.
-  const head = esc(cut(pairs(groups[0] ?? {}, shared), Math.floor(budget / 2)));
+  // The shared labels get at most half the line, cut after escaping (it can grow 5×) but never inside an entity.
+  const sharedText = esc(pairs(groups[0] ?? {}, shared));
+  const half = Math.floor(budget / 2);
+  const head = sharedText.length > half ? `${sharedText.slice(0, half - 1).replace(/&[a-z]*$/, "")}…` : sharedText;
   // Room for the count of the rest, unless the group is the last one.
   const reserve = (i: number) => (i < groups.length - 1 ? `, +${groups.length}`.length : 0);
   let used = head ? head.length + 3 : 0;

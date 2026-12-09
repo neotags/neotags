@@ -211,6 +211,17 @@ export class MemoryTriageRegistry implements TriageRegistry {
   }
 }
 
+// KEYS[1] the lead key; ARGV: this firing, the window (ms), the member (JSON), the TTL (ms), the members key prefix.
+const JOIN_BURST = `local leader = redis.call("get", KEYS[1])
+if not leader then
+  redis.call("set", KEYS[1], ARGV[1], "PX", ARGV[2])
+  leader = ARGV[1]
+end
+local members = ARGV[5] .. leader
+redis.call("rpush", members, ARGV[3])
+redis.call("pexpire", members, ARGV[4])
+return leader`;
+
 /**
  * The registry on Redis: `triage:claim:<firing>` (SET NX), `triage:threads:<firing>` and `triage:replies:<firing>`
  * (hashes by `<channel>/<ts>`; a reply is claimed with HSETNX), `triage:snapshot:<firing>`, all expiring after
@@ -367,25 +378,16 @@ export class RedisTriageRegistry implements TriageRegistry {
     );
   }
 
+  // One script, so a join and the leader's closeBurst (also a script) never interleave: a firing joins the burst
+  // before it closes, and is in the members the leader reads after closing it, or it leads the next burst. The
+  // members list's key is built in the script from the leader it finds, so it carries the client's key prefix.
   joinBurst(key: string, m: BurstMember, windowMs: number): Promise<string> {
-    const lead = `triage:burst-lead:${key}`;
     return this.op(
       "join burst",
-      async () => {
-        // A burst whose window ends between the SET and the GET has no leader left: this firing leads the next one.
-        let leader = m.firing;
-        for (let i = 0; i < 3; i++) {
-          if ((await this.client.set(lead, m.firing, "PX", windowMs, "NX")) === "OK") break;
-          const current = await this.client.get(lead);
-          if (current) {
-            leader = current;
-            break;
-          }
-        }
-        const members = `triage:burst-members:${leader}`;
-        await this.client.multi().rpush(members, JSON.stringify(m)).pexpire(members, this.ttlMs).exec();
-        return leader;
-      },
+      async () =>
+        String(
+          await this.client.eval(JOIN_BURST, 1, `triage:burst-lead:${key}`, m.firing, windowMs, JSON.stringify(m), this.ttlMs, `${this.client.options.keyPrefix ?? ""}triage:burst-members:`),
+        ),
       () => this.local.joinBurst(key, m, windowMs),
     );
   }

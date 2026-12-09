@@ -914,6 +914,10 @@ describe("alert bursts", () => {
     expect(shown).toBeGreaterThan(0);
     expect(line.endsWith(`, +${38 - shown}`)).toBe(true);
     expect(line).not.toMatch(/&(?!amp;)/);
+    // Shared labels that grow when escaped still leave room for the groups, and end on a whole entity.
+    const amp = groupsLine([{ a: "&".repeat(600), b: "1" }, { a: "&".repeat(600), b: "2" }], 1000);
+    expect(amp.length).toBeLessThanOrEqual(1000);
+    expect(amp).toMatch(/&amp;… · b=1, b=2$/);
   });
 
   it("spaces Slack posts a second apart per channel, not across channels, and doesn't hold edits", async () => {
@@ -1069,12 +1073,15 @@ describe("alert bursts", () => {
       }
     });
 
-    it("triages a member's firing itself when its leader never gathers the burst", async () => {
+    it("triages a member's firing itself when its leader never gathers the burst, and a late leader leaves it be", async () => {
       try {
         const { lines, log: rec } = recordingLog();
         const registry = new MemoryTriageRegistry(); // shared, as Redis is across Pods
-        // The leader's Pod hangs on its first post, as one that died would: it never gathers.
-        const stuck: TriageSlack = { ...fakeSlack().slack, reply: () => new Promise<string>(() => {}) };
+        // The leader's Pod hangs on its first post (as one that died would) until the test lets it go on.
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        const leaderSlack = fakeSlack();
+        const stuck: TriageSlack = { ...leaderSlack.slack, reply: async (...a) => (await gate, leaderSlack.slack.reply(...a)) };
         const leaderRuns = fakeRuns([]);
         const pod1 = new TriageService({ cfg, runs: leaderRuns, slack: stuck, registry, log, now: () => at });
         const memberRuns = fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "kept" }) }]);
@@ -1093,6 +1100,13 @@ describe("alert bursts", () => {
         expect(memberRuns.inputs[0]!.context!.groups).toBeUndefined();
         expect(lines.some(([m]) => m === "triage: burst never gathered; triaging the firing alone")).toBe(true);
         expect(blockText(calls.filter((c) => c.op === "update").at(-1)!.m!)).toContain("*Real alert*");
+
+        // The leader was only slow: it gathers now, but the member's own triage stays in the member's thread.
+        release();
+        await vi.advanceTimersByTimeAsync(10);
+        await flush();
+        expect(leaderRuns.inputs).toHaveLength(2);
+        expect(leaderSlack.calls.some((c) => c.m?.text.includes("triaged with"))).toBe(false);
       } finally {
         vi.useRealTimers();
       }

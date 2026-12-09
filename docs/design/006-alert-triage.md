@@ -336,8 +336,10 @@ What step 1 implements, and where it differs from §2 to §7:
   group keys; a re-fire of a group already in the burst says so instead). A firing that joins after the gathering
   posts that reply itself (it joins before reading the mark, and the leader reads the members after setting it, so
   none is missed); until then a member's other threads show the short reply's wording, not "looking into this
-  alert". A member that sees no mark within the window plus a minute (the leader's Pod died, or Redis failed one side
-  over to its own state) triages its own firing, so no firing is left without a triage. The triage reply names the
+  alert". A member that sees no mark within the window plus a minute (the leader's Pod died before gathering, or
+  Redis failed one side over to its own state) triages its own firing, and a leader that gathers later leaves it be.
+  A leader that dies after gathering takes the burst's triage with it, as a firing's triage dies with its Pod; the
+  member's check is in memory, so it is lost too if the member's Pod restarts first. The triage reply names the
   groups under the verdict: the labels they share once, then each group by the labels that tell it apart, as many as
   fit (at most 20), then a count of the rest. Only O2's own posts form bursts: text alerts have no alert id (their
   title window already joins them), and `@bot triage` triages the thread's firing alone. A burst is in the registry

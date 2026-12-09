@@ -347,6 +347,8 @@ export class TriageService {
       const leader = run.burst && b.enabled ? await this.o.registry.joinBurst(burstKey(e), member, b.windowSec * 1000) : firing;
       if (leader !== firing) {
         this.o.log.info({ ...ctx, alert: e.alertName, leader }, "triage: firing joined a burst");
+        // Before anything else: a thread of this firing in another channel (catchUp) shows it, not "looking into".
+        await this.o.registry.publish(firing, { seq: 0, rendered: renderGrouped(undefined, undefined, this.langOf(e.channel)) });
         this.background(this.member(e, firing, leader, server), ctx);
         return;
       }
@@ -359,15 +361,14 @@ export class TriageService {
   }
 
   /**
-   * A burst member's firing. Its other threads show the short reply's wording at once (catchUp posts the snapshot),
-   * not "looking into this alert". A member that joins after the leader gathered the burst posts its short reply from
-   * here; one that joined before is the leader's to post, and is seen: it joined before reading the mark, and the
-   * leader reads the members after setting it. If the mark never comes (the leader's Pod died, or Redis failed one
-   * side over to its own state), the member triages its own firing, so a burst is never left without a triage.
+   * A burst member's firing; its other threads already show the short reply's wording (start() published it). A
+   * member that joins after the leader gathered the burst posts its short reply from here; one that joined before is
+   * the leader's to post, and is seen: it joined before reading the mark, and the leader reads the members after
+   * setting it. If the mark never comes (the leader's Pod died before gathering, or Redis failed one side over to its
+   * own state), the member triages its own firing.
    */
   private async member(e: AlertEvent, firing: string, leader: string, server: string): Promise<void> {
     const lang = this.langOf(e.channel);
-    await this.o.registry.publish(firing, { seq: 0, rendered: renderGrouped(undefined, undefined, lang) });
     const b = await this.o.registry.burst(leader);
     // The other group keys: a re-fire of a group already in the burst counts none.
     if (b.gathered) return this.show(firing, 1, renderGrouped(new Set(b.members.map((m) => m.groupKey)).size - 1, b.link, lang));
@@ -407,7 +408,12 @@ export class TriageService {
     const { members } = await this.o.registry.burst(firing);
     const others = new Set([e.groupKey, ...members.map((m) => m.groupKey)]).size - 1;
     this.o.log.info({ channel: e.channel, ts: e.ts, firing, groups: others + 1, waitedMs: Date.now() - started }, "triage: burst gathered");
-    const replies = members.filter((m) => m.firing !== firing).map((m) => this.show(m.firing, 1, renderGrouped(others, link, this.langOf(m.channel))));
+    const post = async (m: BurstMember) => {
+      // Past the placeholder, the member showed its own reply, or triages itself (it found no mark in time): leave it.
+      if (((await this.o.registry.snapshot(m.firing))?.seq ?? 0) >= 1) return;
+      await this.show(m.firing, 1, renderGrouped(others, link, this.langOf(m.channel)));
+    };
+    const replies = members.filter((m) => m.firing !== firing).map(post);
     if (replies.length) this.background(Promise.all(replies).then(() => {}), { firing });
   }
 
