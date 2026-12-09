@@ -20,6 +20,17 @@ interface RunOptions {
   requested?: boolean;
 }
 
+/**
+ * The Slack delivery an alert came in by, carried into the triage's log lines: with the post's channel and ts, it
+ * ties each layer's line (delivery, decision, claim, runs, replies) to the event Slack sent.
+ */
+export interface EventVia {
+  eventId?: string;
+  type?: string;
+  /** Slack's retry number when it re-sent the event (`x-slack-retry-num`, socket `retry_attempt`). */
+  retry?: number;
+}
+
 /** Metadata of the bot's own triage replies: another event type than O2's, so a reply never starts a triage. */
 export const REPLY_EVENT_TYPE = "neotags_triage";
 
@@ -139,15 +150,29 @@ export class TriageService {
 
   /**
    * The MCP server that queries this event's org, when the event is a firing's post in a triage channel from a
-   * listed platform and org; else undefined, logged when the post is in a triage channel.
+   * listed platform and org; else why not. Every event is logged with the outcome, so a skipped post and one that
+   * never arrived can be told apart.
    */
-  private serverFor(e: AlertEvent): string | undefined {
-    if (!this.o.cfg.triage.channels.includes(e.channel)) return undefined;
-    if (e.status !== "firing" || e.edited || e.refireCount > 0) return undefined;
-    const where = this.serverOf(e);
-    if (typeof where === "string") return where;
-    this.o.log.info({ channel: e.channel, ts: e.ts, alert: e.alertName, status: e.status, baseUrl: e.baseUrl, org: e.org, why: where.why }, "triage: alert not triaged");
-    return undefined;
+  private serverFor(e: AlertEvent, via: EventVia): string | undefined {
+    const why = this.serverOrSkip(e);
+    const line = { ...via, channel: e.channel, ts: e.ts, alert: e.alertName, identity: e.identity, status: e.status, edited: e.edited, refireCount: e.refireCount };
+    if (typeof why === "object") {
+      this.o.log.info({ ...line, baseUrl: e.baseUrl, org: e.org, why: why.why }, "triage: alert not triaged");
+      return undefined;
+    }
+    this.o.log.info(line, "triage: alert event");
+    return why;
+  }
+
+  /** The server for a triage of `e`, or why it gets none. */
+  private serverOrSkip(e: AlertEvent): string | { why: string } {
+    if (!this.o.cfg.triage.channels.includes(e.channel)) return { why: "channel not in triage.channels" };
+    // O2 edits its post as the firing goes on (repeats, recovery) and replies to it on a re-fire: only the first
+    // post of a firing starts a triage.
+    if (e.edited) return { why: "an edit of the post" };
+    if (e.status !== "firing") return { why: `status ${e.status}` };
+    if (e.refireCount > 0) return { why: "a re-fire of a firing" };
+    return this.serverOf(e);
   }
 
   /** The server of the event's platform and org, or why there is none. */
@@ -169,10 +194,10 @@ export class TriageService {
    * one (another channel's post of the same firing) gets the replies the others have. The message is marked exact
    * either way, so its `message` event is never read as text.
    */
-  async onAlert(e: AlertEvent): Promise<void> {
+  async onAlert(e: AlertEvent, via: EventVia = {}): Promise<void> {
     if (!this.o.cfg.triage.enabled) return;
     await this.o.registry.markExact({ channel: e.channel, ts: e.ts });
-    const server = this.serverFor(e);
+    const server = this.serverFor(e, via);
     if (server) await this.start(e, server);
   }
 
@@ -181,23 +206,30 @@ export class TriageService {
    * within `graceSec`, it is triaged from its text, in the O2 platform and org it links to. A post that links to no
    * listed platform (another tool's alert) is left alone. Posts of one title in `windowMin` are one firing.
    */
-  async onMessage(m: AlertMessage): Promise<void> {
+  async onMessage(m: AlertMessage, via: EventVia = {}): Promise<void> {
     const t = this.o.cfg.triage;
     const x = t.textAlerts;
-    if (!t.enabled || !x.enabled || !t.channels.includes(m.channel) || m.hasO2Metadata) return;
-    if (!x.bots.includes("*") && !x.bots.includes(m.botId)) return;
-    if (m.resolved) return;
+    if (!t.enabled || !t.channels.includes(m.channel)) return;
+    const skip = (why: string) => this.o.log.info({ ...via, channel: m.channel, ts: m.ts, botId: m.botId, title: m.title, why }, "triage: post not read as text");
+    // Its metadata event triages it; this line says the message event arrived too.
+    if (m.hasO2Metadata) return skip("it carries o2_alert metadata");
+    if (!x.enabled) return skip("triage.textAlerts is off");
+    if (!x.bots.includes("*") && !x.bots.includes(m.botId)) return skip("bot not in triage.textAlerts.bots");
+    if (m.resolved) return skip("a resolved post");
     const where = this.platformOf(m.links);
-    if (!where) return;
-    this.background(this.fromText(m, where), { channel: m.channel, ts: m.ts });
+    if (!where) return skip("no link to a platform in triage.platforms");
+    this.background(this.fromText(m, where, via), { channel: m.channel, ts: m.ts });
   }
 
-  private async fromText(m: AlertMessage, where: { baseUrl: string; org: string }): Promise<void> {
+  private async fromText(m: AlertMessage, where: { baseUrl: string; org: string }, via: EventVia): Promise<void> {
     const x = this.o.cfg.triage.textAlerts;
     await sleep(x.graceSec * 1000);
-    if (await this.o.registry.isExact(m)) return;
+    if (await this.o.registry.isExact(m)) {
+      this.o.log.info({ ...via, channel: m.channel, ts: m.ts, why: "its o2_alert metadata event arrived" }, "triage: post not read as text");
+      return;
+    }
     const e = await this.textEvent(m, where);
-    const server = this.serverFor(e);
+    const server = this.serverFor(e, via);
     if (server) await this.start(e, server, { message: m.text });
   }
 
@@ -284,8 +316,10 @@ export class TriageService {
     const thread = { channel: e.channel, ts: e.ts };
     await this.o.registry.join(firing, thread);
     const ctx = { channel: e.channel, ts: e.ts, firing };
-    if (await this.o.registry.claim(firing)) this.background(this.triage(e, firing, server, run), ctx);
-    else {
+    if (await this.o.registry.claim(firing)) {
+      this.o.log.info({ ...ctx, alert: e.alertName }, "triage: firing claimed");
+      this.background(this.triage(e, firing, server, run), ctx);
+    } else {
       this.o.log.info({ ...ctx, alert: e.alertName }, "triage: another thread of a firing under triage");
       this.background(this.catchUp(firing, thread), ctx);
     }
@@ -309,9 +343,10 @@ export class TriageService {
     try {
       const replyTs = await this.o.slack.reply(t.channel, t.ts, m, { event_type: REPLY_EVENT_TYPE, event_payload: { v: 1, firing } });
       await this.o.registry.setReply(firing, t, replyTs);
+      this.o.log.info({ firing, channel: t.channel, ts: t.ts, replyTs }, "triage: reply posted");
       return replyTs;
     } catch (err) {
-      this.o.log.warn({ err, channel: t.channel, ts: t.ts }, "triage: reply not posted");
+      this.o.log.warn({ err, firing, channel: t.channel, ts: t.ts }, "triage: reply not posted");
       await this.o.registry.releaseReply(firing, t);
       return undefined;
     }
@@ -359,7 +394,7 @@ export class TriageService {
     try {
       await this.show(firing, 1, renderPending(lang));
       triageEvent(span, "reply.pending");
-      this.o.log.info({ channel: e.channel, ts: e.ts, alert: e.alertName, identity: e.identity, firing, record: key }, "triage started");
+      this.o.log.info({ channel: e.channel, ts: e.ts, alert: e.alertName, identity: e.identity, firing, record: key, traceId: spanTraceId(span) }, "triage started");
       const message = run.message ?? (await this.o.slack.message(e.channel, e.ts).then((m) => (m ? messageText(m) : undefined), () => undefined));
       const at = (us: number) => new Date(Math.floor(us / 1000)).toISOString();
       const alert =
@@ -380,7 +415,8 @@ export class TriageService {
       const started = this.now();
       const phases: Record<string, PhaseRecord> = {};
 
-      const first = await this.phase({ ...base, phase: "first_look", question: FIRST_LOOK, context, outputSchema: FIRST_LOOK_SCHEMA, budget: this.o.cfg.triage.firstLook }, orgOf);
+      const ids = { firing, record: key };
+      const first = await this.phase({ ...base, phase: "first_look", question: FIRST_LOOK, context, outputSchema: FIRST_LOOK_SCHEMA, budget: this.o.cfg.triage.firstLook }, orgOf, ids);
       if (first) {
         phases.firstLook = first.record;
         end.phases.first_look = first.record.state;
@@ -390,7 +426,7 @@ export class TriageService {
       await this.show(firing, 2, firstShown || renderNoFirstLook(lang));
       triageEvent(span, "reply.first_look", { "neotags.triage.shown": firstOut ? "first_look" : "none" });
 
-      const full = await this.phase({ ...base, phase: "full", question: FULL, context: { ...context, ...(firstOut && { first_look: firstOut }) }, outputSchema: FULL_SCHEMA }, orgOf);
+      const full = await this.phase({ ...base, phase: "full", question: FULL, context: { ...context, ...(firstOut && { first_look: firstOut }) }, outputSchema: FULL_SCHEMA }, orgOf, ids);
       if (full) {
         phases.full = full.record;
         end.phases.full = full.record.state;
@@ -468,11 +504,15 @@ export class TriageService {
   }
 
   /** One run with its own ledger; undefined when it couldn't be submitted (queue full, shutting down). */
-  private async phase(input: RunInput, orgOf: (server: string) => string | undefined): Promise<{ record: PhaseRecord; ledger: Ledger } | undefined> {
+  private async phase(
+    input: RunInput,
+    orgOf: (server: string) => string | undefined,
+    ctx: { firing: string; record: string },
+  ): Promise<{ record: PhaseRecord; ledger: Ledger } | undefined> {
     const ledger = new Ledger(orgOf);
     const submitted = this.o.runs.submit({ ...input, annotateTool: ledger.annotate }, { toolEnd: (c) => ledger.record(c) });
     if (!submitted.ok) {
-      this.o.log.warn({ sessionId: input.sessionId, code: submitted.code, why: submitted.message }, "triage run not started");
+      this.o.log.warn({ ...ctx, phase: input.phase, sessionId: input.sessionId, code: submitted.code, why: submitted.message }, "triage run not started");
       return undefined;
     }
     const r = await submitted.run.result;
@@ -488,6 +528,8 @@ export class TriageService {
       ...(r.output !== undefined && (r.state === "done" || r.state === "budget_exhausted") && { output: r.output as TriageOutput }),
       evidence: ledger.entries().map((x) => ({ ...x, ...(x.output && { output: x.output.slice(0, RECORD_OUTPUT_CHARS) }) })),
     };
+    const { output: _output, evidence: _evidence, ...summary } = record;
+    this.o.log.info({ ...ctx, phase: input.phase, ...summary, answered: record.output !== undefined }, "triage: run finished");
     return { record, ledger };
   }
 
@@ -495,7 +537,7 @@ export class TriageService {
     try {
       await this.o.slack.update(channel, ts, m);
     } catch (err) {
-      this.o.log.warn({ err, channel, ts }, "triage: reply update failed");
+      this.o.log.warn({ err, channel, replyTs: ts }, "triage: reply update failed");
     }
   }
 
