@@ -11,6 +11,7 @@ interface Labels {
   verdict: Record<TriageOutput["verdict"], string>;
   urgency: Record<TriageOutput["urgency"], string>;
   confidence: (c: TriageOutput["confidence"]) => string;
+  summary: string;
   problem: string;
   cause: string;
   impact: string;
@@ -36,6 +37,7 @@ const LABELS: Record<Lang, Labels> = {
     verdict: { real: ":red_circle: *Real alert*", false_positive: ":white_check_mark: *False positive*", duplicate: ":link: *Duplicate*", unconfirmed: ":grey_question: *Unconfirmed*" },
     urgency: { act_now: "Act now", watch: "Watch", no_action: "No action" },
     confidence: (c) => `confidence ${c}`,
+    summary: "Summary",
     problem: "Problem",
     cause: "Cause",
     impact: "Impact",
@@ -59,6 +61,7 @@ const LABELS: Record<Lang, Labels> = {
     verdict: { real: ":red_circle: *真实告警*", false_positive: ":white_check_mark: *误报*", duplicate: ":link: *重复告警*", unconfirmed: ":grey_question: *未确认*" },
     urgency: { act_now: "立即处理", watch: "需关注", no_action: "无需处理" },
     confidence: (c) => `置信度${{ high: "高", medium: "中", low: "低" }[c]}`,
+    summary: "结论",
     problem: "问题",
     cause: "原因",
     impact: "影响",
@@ -205,17 +208,19 @@ export function renderTriage(o: {
 
   const status =
     phase.kind === "first_look" ? L.firstLook : phase.kind === "first_look_failed" ? L.noFirstLook : L.updated(`${pad(phase.at.getUTCHours())}:${pad(phase.at.getUTCMinutes())}`, out.revision);
-  const badge = [L.verdict[out.verdict], L.urgency[out.urgency], L.confidence(out.confidence), esc(cut(out.state, SHOWN_CHARS.state))].join(" · ");
-  const head = (inline: boolean) => {
-    const h = [badge, c.text(out.summary, SHOWN_CHARS.summary, inline)];
-    if (out.duplicate_of) h.push(`${L.duplicateOf}: ${esc(cut(out.duplicate_of, SHOWN_CHARS.duplicate_of))}`);
+  // Slack closes *bold* only before a space or ASCII punctuation, so a full-width colon goes inside the bold.
+  const label = (l: string) => (o.lang === "zh" ? `*${l}：* ` : `*${l}:* `);
+  // The verdict stands out; urgency, confidence and state follow in small grey text.
+  const details = [L.urgency[out.urgency], L.confidence(out.confidence), esc(cut(out.state, SHOWN_CHARS.state))].join(" · ");
+  const summary = (inline: boolean) => {
+    const h = [`${label(L.summary)}${c.text(out.summary, SHOWN_CHARS.summary, inline)}`];
+    if (out.duplicate_of) h.push(`${label(L.duplicateOf)}${esc(cut(out.duplicate_of, SHOWN_CHARS.duplicate_of))}`);
     return h.join("\n");
   };
-  const blocks: unknown[] = [context(status), linked(head)];
+  const blocks: unknown[] = [context(status), section(L.verdict[out.verdict]), context(details), linked(summary)];
 
-  const sep = o.lang === "zh" ? "：" : ": ";
   const lines = (inline: boolean) => {
-    const line = (label: string, s: string, n: number) => `*${label}*${sep}${c.text(s, n, inline)}`;
+    const line = (l: string, s: string, n: number) => `${label(l)}${c.text(s, n, inline)}`;
     const ls = [line(L.problem, out.problem, SHOWN_CHARS.problem)];
     if (full) {
       ls.push(line(L.cause, out.cause, SHOWN_CHARS.cause), line(L.impact, out.impact, SHOWN_CHARS.impact));
