@@ -1,7 +1,7 @@
 import type { Task } from "../../task.js";
 import { OnyxError, type OnyxSearchResult } from "../../tools/onyx.js";
 import { redact } from "../../tools/redact.js";
-import type { Skill, SkillContext } from "../types.js";
+import type { ScriptedSkill, SkillContext } from "../types.js";
 
 const NAME = "kb-ask";
 const MAX_SOURCE_CHARS = 6000;
@@ -57,7 +57,7 @@ export function searchFailure(err: unknown): string {
   return "I couldn't get a search answer from Onyx in time (it did not respond, or timed out). Try again in a moment.";
 }
 
-export function createKbAsk(): Skill {
+export function createKbAsk(): ScriptedSkill {
   return {
     name: NAME,
     description:

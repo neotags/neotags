@@ -17,6 +17,7 @@ import { createSlack } from "./gateway/slack.js";
 import { boltLogger } from "./gateway/socket.js";
 import { startMcp, type McpHub } from "./mcp/index.js";
 import { Router } from "./router/index.js";
+import { buildRoutes, hasAgentRoutes } from "./router/registry.js";
 import { createJobRunner, createRunManager, entryVersions, loadConfiguredSkillPacks, type RunManager } from "./runs/index.js";
 import { createSkillExecutor } from "./sandbox/index.js";
 import type { Slots } from "./sandbox/slots.js";
@@ -84,40 +85,50 @@ log.info({ skills: skills.map((s) => s.name), disabled: cfg.skills.disabled }, "
 // Alert triage (docs/design/006-alert-triage.md): started with the agent runs below, when triage.enabled. Read by the
 // Slack gateway on each alert event.
 let triage: TriageService | undefined;
+// Agent runs (the O2 entry, routines' internal API and agent routes): started below; routes read it on each request.
+let runs: RunManager | undefined;
 const slackGateway = createSlack(cfg, log, ({ notifier, slack }) =>
   new Router({
     botName: cfg.bot.name,
     notifier,
     llm: routerLlm,
+    slack,
+    triageChannels: cfg.triage.enabled ? cfg.triage.channels : [],
     log,
-    skills,
-    context: () =>
-      llm && {
-        notifier,
-        slack,
-        llm,
-        onyx,
-        log,
-        botName: cfg.bot.name,
-        allowPrivateChannels: cfg.slack.allowPrivateChannels,
-        attachments: {
-          enabled: cfg.attachments.enabled,
-          maxFileBytes: Math.floor(cfg.attachments.maxFileMb * 1024 * 1024),
-          maxFiles: cfg.attachments.maxFiles,
-          maxTextChars: cfg.attachments.maxTextChars,
-          summarize: cfg.attachments.summarize,
+    routes: buildRoutes({
+      cfg,
+      skills,
+      notifier,
+      triage: () => triage,
+      runs: () => runs,
+      log,
+      context: () =>
+        llm && {
+          notifier,
+          slack,
+          llm,
+          onyx,
+          log,
+          botName: cfg.bot.name,
+          allowPrivateChannels: cfg.slack.allowPrivateChannels,
+          attachments: {
+            enabled: cfg.attachments.enabled,
+            maxFileBytes: Math.floor(cfg.attachments.maxFileMb * 1024 * 1024),
+            maxFiles: cfg.attachments.maxFiles,
+            maxTextChars: cfg.attachments.maxTextChars,
+            summarize: cfg.attachments.summarize,
+          },
+          maxSearchResults: cfg.onyx.maxResults,
+          maxInputTokens: inputBudgetTokens(cfg.llm),
+          charsPerToken: cfg.llm.charsPerToken,
         },
-        maxSearchResults: cfg.onyx.maxResults,
-        maxInputTokens: inputBudgetTokens(cfg.llm),
-        charsPerToken: cfg.llm.charsPerToken,
-      },
+    }),
   }),
   redis && new RedisDedupe(redis, pod, log),
   () => triage,
 );
-// Agent runs (the O2 entry and routines' internal API): MCP tools, the sandbox and the skill packs behind the run
-// manager. Both share the in-cluster port (o2Gateway.port), routed by path.
-let runs: RunManager | undefined;
+// Agent runs: MCP tools, the sandbox and the skill packs behind the run manager. The O2 entry and routines' internal
+// API share the in-cluster port (o2Gateway.port), routed by path.
 let mcp: McpHub | undefined;
 let port: PortServer | undefined;
 let routines: Routines | undefined;
@@ -135,11 +146,12 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
     log.error({ err }, "failed to stop cleanly");
     code = 1;
   }
-  // Slack tasks are short; agent runs get agent.drainSec, which the pod's grace period must cover.
+  // Slack tasks are short, except an agent route's, which waits for its run and posts the answer: with agent routes they
+  // get agent.drainSec too, which the pod's grace period must cover.
   // Routine periods are interrupted at once, not failed: their lease is released and the fire command submits the
   // period again, to a Pod that is not going away.
   const [tasksDone, runsDone, periodsDone, triagesDone] = await Promise.all([
-    slackGateway.drain(DRAIN_TIMEOUT_MS),
+    slackGateway.drain(hasAgentRoutes(cfg) ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS),
     runs?.drain(cfg.agent.drainSec * 1000) ?? true,
     routines?.drain(DRAIN_TIMEOUT_MS) ?? true,
     triage?.drain(cfg.agent.drainSec * 1000) ?? true,
@@ -178,8 +190,8 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
 // connects) still drains instead of killing runs mid-flight.
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => void shutdown(sig));
 
-if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled) {
-  if (!gateway) log.error("o2Gateway or jobsApi is enabled but no LLM is configured; neither is started");
+if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
+  if (!gateway) log.error("o2Gateway, jobsApi or an agent route is configured but no LLM is; agent runs are not started");
   else {
     const index = await loadConfiguredSkillPacks(cfg, log);
     const packIssues = [...routinePackIssues(cfg.routines, (p) => index.get(p)?.sandbox !== undefined), ...stepPackIssues(cfg, index)];

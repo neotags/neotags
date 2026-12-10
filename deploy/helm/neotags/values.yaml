@@ -24,6 +24,9 @@ config:
     allowPrivateChannels: false   # true also records private-channel threads (see config example)
   skills:
     disabled: []                  # e.g. [kb-ask] to switch Q&A off; kb-collect, kb-files, kb-ask
+  routes: {}                      # agent routes and extra triggers; see README "Routing", e.g.
+  #   ops-check: { description: "Check a service's health in OpenObserve", packs: [ops-check], mcp: [o2-prod] }
+  #   kb-collect: { triggers: ["file (?:this|it)"] }
   onyx:
     baseUrl: https://onyx.example.com
     ingestionPath: /api/ingestion
@@ -141,8 +144,9 @@ executor:
 strategy:
   maxSurge: 1
   maxUnavailable: 0
-# Empty: with config.o2Gateway.enabled, config.agent.drainSec + 20 (660 with the default drain: agent runs drain, then
-# the last events and traces go out), else 30. With the O2 gateway on it must be at least drainSec + 15; the chart checks.
+# Empty: with agent runs (config.o2Gateway.enabled, config.jobsApi.enabled or an agent route in config.routes),
+# config.agent.drainSec + 20 (660 with the default drain: agent runs drain, then the last events and traces go out),
+# else 30. With agent runs it must be at least drainSec + 15; the chart checks.
 terminationGracePeriodSeconds: ""
 
 serviceAccount:

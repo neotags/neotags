@@ -112,6 +112,7 @@ describe("step packs", () => {
     // A step pack in a routine's packs (a pipeline's or an agent's) or an entry's.
     expect(stepPackIssues(cfgFor(pipelineRoutine("[demo-classify, demo-steps]")), index).join()).toMatch(/routines.daily.packs: skill pack "demo-steps" is a step pack/);
     expect(stepPackIssues(cfgFor("    kind: agent\n    instructions: x\n    packs: [demo-steps]"), index).join()).toMatch(/routines.daily.packs: skill pack "demo-steps" is a step pack/);
+    expect(stepPackIssues({ ...cfgFor(pipelineRoutine()), routes: { ops: { description: "d", packs: ["demo-steps"], mcp: [], triggers: [] } } }, index).join()).toMatch(/routes.ops.packs: skill pack "demo-steps" is a step pack/);
     expect(stepPackIssues(cfgFor(pipelineRoutine(), "agent: { entries: { o2: [demo-steps] } }"), index).join()).toMatch(/agent.entries.o2: skill pack "demo-steps" is a step pack/);
     // params against the type's schema.
     expect(stepPackIssues(cfgFor(pipelineRoutine("[demo-classify]", "{ windw: 24h }")), index).join()).toMatch(/routines.daily.params do not match routine type demo's schema/);

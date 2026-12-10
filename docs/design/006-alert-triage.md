@@ -344,9 +344,9 @@ What step 1 implements, and where it differs from §2 to §7:
   into it" at once and replaces that with the answer, the references and the query count, or with why there is none
   (a run the run manager refused says why); its metadata marks it a follow-up (and, once answered, `answered`), so
   it is never taken for the triage. While the triage is still running, or with no record to read, the asker gets an
-  ephemeral line instead, in the channel's language, pointing to `triage again`. Known gap until the router resolves
-  intent first (SRE-114): in a triaged thread every other mention is a follow-up, so the kb skills ("record this")
-  aren't reachable there.
+  ephemeral line instead, in the channel's language, pointing to `triage again`. Mentions reach triage through the
+  router's `triage` and `triage-followup` routes (SRE-114): in a triaged thread a question is a follow-up, and a request
+  for another route ("record this", a KB question) reaches that route.
 - **One triage per firing, every thread** (`src/triage/registry.ts`): an alert with several Slack destinations
   posts the same firing to several channels. Each post's thread joins the firing; the first event claims it, and
   that Pod runs the triage once and posts or updates the reply in every thread that has joined. A thread whose

@@ -33,11 +33,15 @@ export function entryVersions(cfg: Config, index: SkillPackIndex): Partial<Recor
 }
 
 /**
- * Packs only routines use: in some routine's `packs`, in no other entry's `agent.entries`. Runs of the other entries
- * neither list nor read them; a pack a routine shares with an entry goes in that entry's `agent.entries`.
+ * Packs only routines use: in some routine's `packs`, in no other entry's `agent.entries` and no agent route's `packs`.
+ * Runs of the other entries neither list nor read them; a pack a routine shares with an entry goes in that entry's
+ * `agent.entries`, and one an agent route names is the route's too.
  */
-export function jobOnlyPacks(cfg: Pick<Config, "agent" | "routines">): string[] {
-  const shared = new Set(Object.entries(cfg.agent.entries).flatMap(([entry, names]) => (entry === "job" ? [] : (names ?? []))));
+export function jobOnlyPacks(cfg: Pick<Config, "agent" | "routines" | "routes">): string[] {
+  const shared = new Set([
+    ...Object.entries(cfg.agent.entries).flatMap(([entry, names]) => (entry === "job" ? [] : (names ?? []))),
+    ...Object.values(cfg.routes).flatMap((r) => r.packs ?? []),
+  ]);
   return [...new Set(Object.values(cfg.routines).flatMap((r) => r.packs))].filter((p) => !shared.has(p));
 }
 

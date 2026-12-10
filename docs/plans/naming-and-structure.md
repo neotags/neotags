@@ -1,6 +1,6 @@
 # Plan: naming and structure
 
-Status: phase 1 done, phases 2-5 planned. Each phase starts when the work named in its "Pick up when" line starts, and ships inside that
+Status: phases 1 and 2 done, phases 3-5 planned. Each phase starts when the work named in its "Pick up when" line starts, and ships inside that
 work's MR, never as a rename-only MR.
 
 ## Why
@@ -9,7 +9,8 @@ The code has grown four ways in (Slack mentions, alert posts, the OpenObserve pa
 words now mean two or three things. That costs readers more than any single bad name:
 
 - **skill**: a code procedure in `src/skills/` (kb-collect, kb-files, kb-ask; the model gets no tools), and an Agent
-  Skills pack loaded for agent runs (`src/tools/skillpacks.ts`, `read_skill`, `run_skill_command`). SRE-114 puts both in
+  Skills pack (`src/tools/skillpacks.ts`), loaded for agent runs (`read_skill`, `run_skill_command`) or run as a
+  routine's step pack by the pipeline engine. SRE-114 puts both in
   one registry, so the word has to be settled first.
 - **gateway**: the entry points (`src/gateway/`), the O2 entry ("O2 gateway"), and the local model set
   (`Gateway` / `createGateway` in `src/agent/models.ts`).
@@ -23,7 +24,7 @@ The structure has drifted the same way. AGENTS.md says everything flows through 
 
 | Entry | Decides | Does the work | Delivers |
 |---|---|---|---|
-| Slack mention | router | scripted skill | Notifier |
+| Slack mention | router (fixed triggers, then one LLM call) | scripted skill | Notifier |
 | OpenObserve panel | fixed | agent run | SSE stream to the panel |
 | Alert post in Slack | triage's own rules | agent run | triage posts itself |
 | Schedule | fixed | pipeline + agent run | Outbox |
@@ -37,7 +38,7 @@ One pipeline, four stages, used the same way in code, docs, config comments and 
 | **entry** | A way in: Slack, O2 panel, internal API (routines), later GitHub/GitLab webhooks | "gateway" |
 | **route** | The choice of what handles a request: fixed triggers and code rules first, then one LLM call | |
 | **scripted skill** | Code drives; one-shot LLM calls through `LlmClient`, no tools; code does the writes | "skill" alone |
-| **skill pack** | An Agent Skills bundle an agent run may read and run commands from | "skill" alone |
+| **skill pack** | An Agent Skills bundle: one an agent run may read and run commands from, or a step pack the routine pipeline engine runs | "skill" alone |
 | **agent run** | The model drives: it picks tools in a loop (`RunManager`, `PiAgentRunner`), behind the tool and sandbox guards | "agent runtime" |
 | **delivery** | Posting the result: Notifier (replies), Outbox (routine reports), triage replies | |
 | **LLM gateway** | The remote OpenAI-compatible endpoint only | the local model set |
@@ -62,14 +63,16 @@ Pick up when: any time; it moves no code.
 
 Pick up when: the generic router work (SRE-114) starts. It rewrites `src/router/` and `src/skills/registry.ts` anyway.
 
-- [ ] Config: a `routes` registry; each route has `kind: scripted | agent`, a description for the LLM, optional fixed
-      `triggers` (commands, buttons, events) checked before the LLM, and for `agent` its `packs`.
-- [ ] Code: `Skill` -> `ScriptedSkill` (`src/skills/types.ts`); the router returns a route, not a skill.
-- [ ] Ordered code rules before the LLM step, so a rule can claim a message (a thread bound to a triage is a follow-up
-      unless another fixed trigger matches). Move triage's mention gate (`TriageHooks.onCommand` / `onFollowUp`) into
-      the registry as the `triage` and `triage-followup` routes.
-- [ ] Remove the "every mention in a triaged thread is a follow-up" gap from README and docs/design/006 §11.
-- [ ] Router prompt and intent span use "route" and the route's kind.
+- [x] Config: a `routes` registry. Built-in routes (scripted skills, `triage`, `triage-followup`) take only extra
+      `triggers`; a new name is an agent route with `description`, `packs` and `mcp` (none by default). The kind
+      (`scripted`, `triage`, `agent`) is the code's, not a config field.
+- [x] Code: `Skill` -> `ScriptedSkill` (`src/skills/types.ts`); the router returns a route, not a skill.
+- [x] Code rules before the LLM step: an empty mention gets help, and fixed triggers claim a message. A thread bound
+      to a triage is not a code rule after all: the LLM sees the binding and `triage-followup` is its default for
+      questions there, so "save this to the KB" still reaches kb-collect. Triage's mention gate
+      (`TriageHooks.onCommand` / `onFollowUp`) moved into the registry as the `triage` and `triage-followup` routes.
+- [x] Remove the "every mention in a triaged thread is a follow-up" gap from README and docs/design/006 §11.
+- [x] Router prompt and intent span use "route" and the route's kind.
 
 ## Phase 3: entries
 
@@ -96,8 +99,8 @@ Pick up when: the next change to model selection, chains or breakers.
 
 Pick up when: touching the files involved for another reason.
 
-- [ ] `src/tools/` -> `src/integrations/` (slack, onyx, extract, redact); `skillpacks.ts` moves next to the agent run
-      code (`src/runs/` or `src/skillpacks/`), since only agent runs use it.
+- [ ] `src/tools/` -> `src/integrations/` (slack, onyx, extract, redact); `skillpacks.ts` moves to its own `src/skillpacks/`,
+      not under `src/runs/`: routines (step packs) and the sandbox guard use it too.
 - [ ] `TriageRegistry` -> `FiringStore` (`src/triage/registry.ts` -> `firings.ts`).
 - [ ] `src/routines/outbox.ts` -> `src/routines/targets.ts`.
 

@@ -1,6 +1,6 @@
 import type { Task } from "../../task.js";
 import { checkChannel } from "../channel-policy.js";
-import type { Skill, SkillAction, SkillContext } from "../types.js";
+import type { ScriptedSkill, SkillAction, SkillContext } from "../types.js";
 import { collectFiles, describeCollected, sharedFiles } from "./collect.js";
 
 const NAME = "kb-files";
@@ -15,7 +15,7 @@ export async function undoEntries(value: string, ctx: SkillContext): Promise<num
   return ids.length;
 }
 
-export function createKbFiles(): Skill {
+export function createKbFiles(): ScriptedSkill {
   return {
     name: NAME,
     description:

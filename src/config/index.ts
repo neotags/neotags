@@ -12,6 +12,8 @@ export type ChainName = (typeof CHAINS)[number];
 /** Where an agent run comes from; budgets and default skill packs are set per source. */
 export const RUN_SOURCES = ["o2", "slack", "job", "triage"] as const;
 export type RunSource = (typeof RUN_SOURCES)[number];
+/** Routes the bot ships with (src/router/routes.ts); `routes.<name>` may only add triggers to them. */
+export const BUILTIN_ROUTES = ["kb-collect", "kb-files", "kb-ask", "triage", "triage-followup"] as const;
 /** An O2 org identifier (the `{org}` of its API paths). */
 export const O2_ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** Callers of the internal API (`jobsApi.callers`); the caller a key belongs to is the run's source. */
@@ -88,6 +90,25 @@ const fileSchema = z.object({
       disabled: z.array(z.string()).default([]),
     })
     .prefault({}),
+  // The route registry beyond the built-in routes (BUILTIN_ROUTES; skills.disabled leaves a scripted one out). A built-in
+  // name takes only more `triggers`; a new name is an agent route: a Slack request answered by an agent run with its
+  // `packs`, and only the MCP servers in `mcp` (none by default). Triggers are regexes matched against the whole
+  // request after the mention, case-insensitive, checked before the router's LLM.
+  routes: z
+    .record(
+      z
+        .string()
+        .regex(/^[a-z][a-z0-9-]*$/, "a route name is lowercase letters, digits and dashes")
+        // The router LLM answers "none" for no route.
+        .refine((n) => n !== "none", "none is reserved: the router's answer for no route"),
+      z.strictObject({
+        description: z.string().min(1).optional(),
+        packs: z.array(z.string().min(1)).optional(),
+        mcp: z.array(z.string().min(1)).default([]),
+        triggers: z.array(z.string().min(1)).default([]),
+      }),
+    )
+    .default({}),
   onyx: z
     .object({
       baseUrl: z.string().url().optional(),
@@ -457,6 +478,30 @@ const fileSchema = z.object({
   }
   if (cfg.o2Gateway.enabled && cfg.o2Gateway.auth === "user" && Object.keys(cfg.o2Gateway.orgs).length === 0) {
     ctx.addIssue({ code: "custom", path: ["o2Gateway", "auth"], message: 'auth "user" needs o2Gateway.orgs: a run only gets its page org\'s server' });
+  }
+  for (const [name, r] of Object.entries(cfg.routes)) {
+    const at = (...path: (string | number)[]) => ["routes", name, ...path];
+    r.triggers.forEach((t, i) => {
+      try {
+        new RegExp(t, "i");
+      } catch (err) {
+        ctx.addIssue({ code: "custom", path: at("triggers", i), message: `not a valid regex: ${(err as Error).message}` });
+      }
+    });
+    if ((BUILTIN_ROUTES as readonly string[]).includes(name)) {
+      if (r.description !== undefined || r.packs !== undefined || r.mcp.length) {
+        ctx.addIssue({ code: "custom", path: at(), message: "a built-in route takes only triggers" });
+      }
+      continue;
+    }
+    if (!r.description) ctx.addIssue({ code: "custom", path: at("description"), message: "an agent route needs a description: the router chooses by it" });
+    if (!r.packs?.length) ctx.addIssue({ code: "custom", path: at("packs"), message: "an agent route needs its skill packs" });
+    (r.packs ?? []).forEach((p, i) => {
+      if (!cfg.skillPacks.packs.includes(p)) ctx.addIssue({ code: "custom", path: at("packs", i), message: `skill pack "${p}" is not in skillPacks.packs` });
+    });
+    r.mcp.forEach((m, i) => {
+      if (!servers.has(m)) ctx.addIssue({ code: "custom", path: at("mcp", i), message: `MCP server "${m}" is not in mcp.servers` });
+    });
   }
   for (const [entry, packs] of Object.entries(cfg.agent.entries)) {
     (packs ?? []).forEach((p, i) => {

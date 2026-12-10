@@ -63,6 +63,20 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{/*
+Agent routes: config.routes keys other than the built-in routes (src/config/index.ts BUILTIN_ROUTES). They start agent
+runs and hold their Slack task until the run answers, so shutdown drains for agent.drainSec.
+*/}}
+{{- define "neotags.agentRoutes" -}}
+{{- $builtin := list "kb-collect" "kb-files" "kb-ask" "triage" "triage-followup" -}}
+{{- range $name, $_ := (.Values.config.routes | default dict) -}}{{- if not (has $name $builtin) -}}true{{- end -}}{{- end -}}
+{{- end }}
+
+{{/* Agent runs start: the O2 gateway, the internal API or an agent route. */}}
+{{- define "neotags.agentRuns" -}}
+{{- if or (include "neotags.port3001Enabled" .) (include "neotags.agentRoutes" .) -}}true{{- end -}}
+{{- end }}
+
+{{/*
 app.kubernetes.io/component of the Pods that call the internal API (routines' CronJob Pods): "<bot name>-job", e.g.
 moose-job. The NetworkPolicy lets Pods with it in; nothing else in the namespace reaches the internal API.
 */}}
@@ -97,12 +111,12 @@ moose-job. The NetworkPolicy lets Pods with it in; nothing else in the namespace
 {{- end }}
 
 {{/*
-terminationGracePeriodSeconds: the value, else with agent runs (O2 gateway or internal API) the drain plus 20 s (the
-process still closes the agent port and MCP and flushes traces after it; 660 with the defaults), else 30.
+terminationGracePeriodSeconds: the value, else with agent runs (O2 gateway, internal API or an agent route) the drain
+plus 20 s (the process still closes the agent port and MCP and flushes traces after it; 660 with the defaults), else 30.
 */}}
 {{- define "neotags.grace" -}}
 {{- if not (include "neotags.isUnset" .Values.terminationGracePeriodSeconds) -}}{{ .Values.terminationGracePeriodSeconds }}
-{{- else if include "neotags.port3001Enabled" . -}}{{ addf (ceil (float64 (include "neotags.drainSec" .))) 20 | int }}
+{{- else if include "neotags.agentRuns" . -}}{{ addf (ceil (float64 (include "neotags.drainSec" .))) 20 | int }}
 {{- else -}}30{{- end -}}
 {{- end }}
 

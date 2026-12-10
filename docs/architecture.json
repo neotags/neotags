@@ -116,7 +116,7 @@
       "id": "router",
       "type": "backend",
       "label": "Router",
-      "sublabel": "LLM intent → skill",
+      "sublabel": "triggers, then LLM → route",
       "pos": [
         870,
         420
@@ -129,7 +129,7 @@
     {
       "id": "skills",
       "type": "backend",
-      "label": "Skills",
+      "label": "Scripted skills",
       "sublabel": "kb-collect · kb-files · kb-ask",
       "pos": [
         1080,
@@ -630,6 +630,22 @@
       "label": "thread reply · update",
       "fromSide": "left",
       "toSide": "bottom"
+    },
+    {
+      "id": "m1",
+      "from": "router",
+      "to": "triage",
+      "label": "triage · follow-up",
+      "fromSide": "bottom",
+      "toSide": "right"
+    },
+    {
+      "id": "m2",
+      "from": "router",
+      "to": "agentrt",
+      "label": "agent routes",
+      "fromSide": "top",
+      "toSide": "bottom"
     }
   ],
   "cards": [
@@ -638,7 +654,7 @@
       "title": "kb-collect flow (steps 1–10)",
       "items": [
         "1–2  @moose record the knowledge in a thread; Slack sends the event",
-        "3–5  allowlist check, then the router (one tool-less LLM call) picks kb-collect",
+        "3–5  allowlist check, then the router: a fixed trigger (`record this`) or one tool-less LLM call that sees the thread picks kb-collect",
         "6  the skill reads the thread via the Slack Web API, drops noise (acks, repeated bot alerts) and redacts secrets",
         "7  summarize with a tool-less LLM call (map-reduce for long threads); output: cause, ruled out, fix, outcome, cited messages",
         "8  code upserts the Onyx doc neotags-slack-<channel>-<thread_ts>: summary + verbatim key excerpts",
@@ -647,9 +663,9 @@
     },
     {
       "dot": "violet",
-      "title": "Skills vs the agent runtime",
+      "title": "Scripted skills vs agent runs",
       "items": [
-        "A skill is a fixed procedure with its own permissions; the router only picks which one",
+        "Every Slack mention is routed from one registry: scripted skills, triage and triage-followup, and agent routes added with config only",
         "kb-collect calls the LLM client, Onyx and Notifier directly: no agent loop needed",
         "The O2 assistant runs a pi Agent per question (RunManager: queue, per-session lock, budgets, drain)",
         "Every agent tool call passes a code-side guard first: MCP Tool Guard, or the sandbox guard for skill-pack commands"
@@ -660,7 +676,7 @@
       "title": "Implemented",
       "items": [
         "Slack gateway, dedupe, graceful drain, allowlists",
-        "LLM router with optional faster router model",
+        "Route registry: fixed triggers, then an LLM router (optional faster model) that sees the thread; agent routes from config, with only their MCP servers",
         "kb-collect: thread reader, redaction, summarizer, Onyx upsert + Undo",
         "OpenAI-compatible gateway via pi-ai, verified live; Agent factory + tool guard ready",
         "LLM traces over OTLP: one trace per task, agent run or alert triage, a span per LLM request (model, tokens, latency, its reasoning) and tool call",

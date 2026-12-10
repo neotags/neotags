@@ -1,7 +1,7 @@
 import { pino } from "pino";
 import { describe, expect, it, vi } from "vitest";
 import type { LlmClient } from "../src/agent/llm.js";
-import { Router } from "../src/router/index.js";
+import { routerFor } from "./router-fakes.js";
 import { createKbCollect, docId } from "../src/skills/kb-collect/index.js";
 import type { SkillContext } from "../src/skills/types.js";
 import type { Notifier, Task } from "../src/task.js";
@@ -212,7 +212,7 @@ describe("Router", () => {
     const chat = vi.fn(async (_m: unknown) => ({ text: llmReplies.shift() ?? "", usage: { promptTokens: 1, completionTokens: 1 } }));
     const run = vi.fn(async () => {});
     const skill = { ...createKbCollect(), run };
-    const router = new Router({
+    const router = routerFor({
       botName: "moose", notifier: f.notifier, log, skills: [skill],
       llm: opts.llm === false ? undefined : { chat }, context: () => f.ctx,
     });
@@ -220,7 +220,7 @@ describe("Router", () => {
   }
 
   it("routes to the skill the LLM names, giving it thread context", async () => {
-    const s = setup(['{"skill":"kb-collect"}']);
+    const s = setup(['{"route":"kb-collect"}']);
     await s.router.handle(task());
     expect(s.run).toHaveBeenCalledOnce();
     const sys = JSON.stringify(s.chat.mock.calls[0]![0]);
@@ -230,7 +230,7 @@ describe("Router", () => {
   });
 
   it("asks the clarification when no skill applies, and ignores unknown skill names", async () => {
-    const s = setup(['{"skill":"none","clarification":"Do you want me to save this thread?"}', '{"skill":"rm-rf"}']);
+    const s = setup(['{"route":"none","clarification":"Do you want me to save this thread?"}', '{"route":"rm-rf"}']);
     await s.router.handle(task({ text: "hmm" }));
     expect(s.f.sent[0]!.text).toBe("Do you want me to save this thread?");
     await s.router.handle(task({ text: "do something" }));
@@ -239,7 +239,7 @@ describe("Router", () => {
   });
 
   it("retries invalid JSON once, then throws", async () => {
-    const ok = setup(["garbage", '{"skill":"kb-collect"}']);
+    const ok = setup(["garbage", '{"route":"kb-collect"}']);
     await ok.router.handle(task());
     expect(ok.run).toHaveBeenCalledOnce();
     await expect(setup(["a", "b"]).router.handle(task())).rejects.toThrow(/invalid output twice/);

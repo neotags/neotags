@@ -133,40 +133,27 @@ describe("createSlack app_mention in a triage channel's thread", () => {
     { SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" },
     () => "slack:\n  port: 0\ntriage:\n  channels: [C1]\n",
   );
-  /** A gateway whose router and triage hooks record what reached them; Bolt's authorize answers as the bot. */
-  const gateway = (onFollowUp: () => Promise<boolean>) => {
-    const routed: string[] = [];
+
+  it("sends every mention to the router, with the bot's user id; triage is reached through its routes", async () => {
+    const routed: { text: string; botUserId?: string; thread?: { ts: string } }[] = [];
     const triaged: string[] = [];
     const hooks = {
       onAlert: async () => {},
       onMessage: async () => {},
-      onCommand: async (c: { again: boolean }) => void triaged.push(`command again=${c.again}`),
-      onFollowUp: async (f: { text: string }) => (triaged.push(`follow-up ${f.text}`), onFollowUp()),
+      onCommand: async () => void triaged.push("command"),
+      onFollowUp: async () => (triaged.push("follow-up"), true),
       onRate: async () => undefined,
     };
-    const g = createSlack(cfg, pino({ level: "silent" }), () => ({ handle: async (t: { text: string }) => void routed.push(t.text) }) as never, new Dedupe(), () => hooks);
+    const g = createSlack(cfg, pino({ level: "silent" }), () => ({ handle: async (t: (typeof routed)[number]) => void routed.push(t) }) as never, new Dedupe(), () => hooks);
     (g.app as unknown as { authorize: () => Promise<unknown> }).authorize = async () => ({ botUserId: "UBOT1", botId: "B1", botToken: "xoxb-1", teamId: "T1" });
     let n = 0;
-    const mention = async (text: string) => {
+    for (const text of ["triage again", "why is it real?", "record this"]) {
       const event = { type: "app_mention", user: "U7", channel: "C1", ts: `1796549900.00000${++n}`, thread_ts: "1796549775.000001", text: `<@UBOT1> ${text}` };
       await g.app.processEvent({ body: { type: "event_callback", team_id: "T1", event_id: `Ev${n}`, event }, ack: async () => {} } as never);
-      await g.drain(1000);
-    };
-    return { routed, triaged, mention };
-  };
-
-  it("sends a triage command to triage, a taken follow-up to triage only, and the rest to the router", async () => {
-    const taken = gateway(async () => true);
-    await taken.mention("triage again");
-    await taken.mention("why is it real?");
-    expect(taken.triaged).toEqual(["command again=true", "follow-up why is it real?"]);
-    expect(taken.routed).toEqual([]);
-
-    // No triage in the thread, or the triage side failing: the mention is routed as any other.
-    const left = gateway(async () => false);
-    await left.mention("record this");
-    const broken = gateway(async () => Promise.reject(new Error("redis down")));
-    await broken.mention("record this");
-    expect([left.routed, broken.routed]).toEqual([["record this"], ["record this"]]);
+    }
+    await g.drain(1000);
+    expect(triaged).toEqual([]);
+    expect(routed.map((t) => t.text)).toEqual(["triage again", "why is it real?", "record this"]);
+    expect(routed.every((t) => t.botUserId === "UBOT1" && t.thread?.ts === "1796549775.000001")).toBe(true);
   });
 });

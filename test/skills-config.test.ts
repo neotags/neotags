@@ -1,7 +1,7 @@
 import { pino } from "pino";
 import { describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config/index.js";
-import { Router } from "../src/router/index.js";
+import { routerFor } from "./router-fakes.js";
 import { allSkills, selectSkills } from "../src/skills/registry.js";
 import type { Notifier, Task } from "../src/task.js";
 
@@ -43,26 +43,26 @@ describe("router with kb-ask disabled", () => {
 
   it("does not offer kb-ask, drops the 'questions go to kb-ask' rule, and answers an unmatched question with the help text", async () => {
     const sent: string[] = [];
-    const chat = vi.fn(async () => ({ text: JSON.stringify({ skill: "none" }), usage: { promptTokens: 1, completionTokens: 1 } }));
-    const router = new Router({ botName: "moose", notifier: notifier(sent), llm: { chat }, log, context: () => undefined, skills: selectSkills(allSkills(), ["kb-ask"]) });
+    const chat = vi.fn(async () => ({ text: JSON.stringify({ route: "none" }), usage: { promptTokens: 1, completionTokens: 1 } }));
+    const router = routerFor({ botName: "moose", notifier: notifier(sent), llm: { chat }, log, context: () => undefined, skills: selectSkills(allSkills(), ["kb-ask"]) });
     await router.handle(task);
     const system = (chat.mock.calls[0] as unknown as [{ content: string }[]])[0][0]!.content;
     expect(system).not.toMatch(/kb-ask/);
-    expect(system).not.toMatch(/no other skill handles/);
+    expect(system).not.toMatch(/no other route handles/);
     expect(sent[0]).toMatch(/not sure what you need/);
     expect(sent[0]).not.toMatch(/kb-ask/); // help text lists only what is registered
   });
 
   it("refuses to run a disabled skill even if the model names it", async () => {
     const sent: string[] = [];
-    const chat = vi.fn(async () => ({ text: JSON.stringify({ skill: "kb-ask" }), usage: { promptTokens: 1, completionTokens: 1 } }));
-    const router = new Router({ botName: "moose", notifier: notifier(sent), llm: { chat }, log, context: () => undefined, skills: selectSkills(allSkills(), ["kb-ask"]) });
+    const chat = vi.fn(async () => ({ text: JSON.stringify({ route: "kb-ask" }), usage: { promptTokens: 1, completionTokens: 1 } }));
+    const router = routerFor({ botName: "moose", notifier: notifier(sent), llm: { chat }, log, context: () => undefined, skills: selectSkills(allSkills(), ["kb-ask"]) });
     await router.handle(task);
     expect(sent[0]).toMatch(/not sure what you need/); // an unregistered name is "no skill", not an error
   });
 
   it("ignores button clicks for a disabled skill", async () => {
-    const router = new Router({ botName: "moose", notifier: notifier([]), llm: undefined, log, context: () => undefined, skills: selectSkills(allSkills(), ["kb-files"]) });
+    const router = routerFor({ botName: "moose", notifier: notifier([]), llm: undefined, log, context: () => undefined, skills: selectSkills(allSkills(), ["kb-files"]) });
     expect(await router.handleAction("kb-files:undo", "x", { id: "U1" }, "C1")).toBeUndefined();
   });
 });
