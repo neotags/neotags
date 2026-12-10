@@ -319,6 +319,34 @@ What step 1 implements, and where it differs from §2 to §7:
   request". A thread triaged already only gets an ephemeral pointer to that reply; `again` runs a new triage under
   its own record key and posts a new reply. Requests that start nothing (the first message can't be read, another
   platform's alert) are ephemeral too, and logged with why.
+- **Follow-ups** (`TriageService.onFollowUp`, `src/triage/followup.ts`): any other non-empty `@bot …` in a thread
+  of a triage channel, from a user the Slack allowlists admit, reads the thread (`conversations.replies` with
+  `include_all_metadata`, every page, deduplicated and sorted: the first message, the messages with metadata and
+  the latest 200). The bot's triage replies carry `neotags_triage` metadata: the thread's own `firing`, and the
+  `record` (and, when it is another firing's, the `triage`) of the triage the reply showed when it was posted; only
+  messages the bot itself posted count, since any app can post that metadata. The thread's latest such reply is the
+  triage followed up; what it shows now is its firing's latest snapshot (`shows`), else what the metadata named (a
+  reply posted before replies named a record: the record of the thread's `o2_alert` firing). A burst member's short
+  reply shows its leader's triage, whose record day comes from the onset that ends the leader's firing key. A thread
+  without one, and a bare mention, are left to the router, as any mention. The run is source `triage`, `phase:
+  followup`, in the triage's session (`triage:<record>`, so its spans are in the triage's conversation), with only
+  the alert's org's MCP server and the default budget; its answer is text, not `submit_output`. It gets the alert
+  and its message (in a burst member's thread, also that thread's own alert as `thread_alert`), the triage's memory,
+  and the thread's earlier messages as history (people's with their user id, the bot's earlier follow-up answers as
+  its turns; the triage replies are the memory and follow-up replies that never answered aren't turns; the latest
+  20). The memory is the answer the reply shows, `detail` included, a burst's groups, the alert folders its run
+  learned, and that run's evidence, each entry with the query and window that ran and its output's first 1000
+  characters: kept in the registry (`triage:memory:<firing>`) just before the final reply, else rebuilt from
+  `run.json` (a restart, past 24 hours). The follow-up's ledger starts after the memory's ids, so the answer cites
+  both and each becomes a numbered O2 link, as in the triage reply (the triage's labels, else what ran); an answered
+  follow-up's own queries join the memory in the registry (up to 120 entries), so the next follow-up can cite them.
+  It answers in the channel's language (`triage.channelLanguages`), not the question's. The bot replies "looking
+  into it" at once and replaces that with the answer, the references and the query count, or with why there is none
+  (a run the run manager refused says why); its metadata marks it a follow-up (and, once answered, `answered`), so
+  it is never taken for the triage. While the triage is still running, or with no record to read, the asker gets an
+  ephemeral line instead, in the channel's language, pointing to `triage again`. Known gap until the router resolves
+  intent first (SRE-114): in a triaged thread every other mention is a follow-up, so the kb skills ("record this")
+  aren't reachable there.
 - **One triage per firing, every thread** (`src/triage/registry.ts`): an alert with several Slack destinations
   posts the same firing to several channels. Each post's thread joins the firing; the first event claims it, and
   that Pod runs the triage once and posts or updates the reply in every thread that has joined. A thread whose
@@ -401,7 +429,8 @@ What step 1 implements, and where it differs from §2 to §7:
   `eventId` and `retry`, then the `firing` and the `traceId`), so `grep <ts>` in the Pod's log shows how far a post
   got. In order:
   1. *Delivery* (gateway): `triage: slack event` for each `o2_alert` metadata event, each bot post in a triage
-     channel, and each `@bot triage`; `triage: slack event delivered again` for a duplicate.
+     channel, and each `@bot triage` or follow-up (`followUp: true`); `triage: slack event delivered again` for a
+     duplicate.
   2. *Read* (gateway): `triage: o2_alert event not read` (warn) with the payload fields that fail.
   3. *Decision*: `triage: alert event`, or `triage: alert not triaged` with why (not a triage channel, an edit,
      status not firing, a re-fire, platform or org not listed); for a post read as text, `triage: post not read as
@@ -417,12 +446,17 @@ What step 1 implements, and where it differs from §2 to §7:
      started` with the run manager's code.
   6. *Replies*: `triage: reply posted` per thread, `triage: reply not posted` / `triage: reply update failed` (warn).
   7. *End*: `triage done` (verdict, threads, trace id), or `triage failed` (error).
+  8. *Follow-ups*: `triage: follow-up asked` (firing, record), `triage: run finished` with `phase: followup`,
+     `triage: follow-up answered`; `triage: thread not read`, `triage: run record not read`, `triage: run record
+     not readable`, `triage: follow-up reply not posted`, `triage run not started` (warn).
 
   No `triage: slack event` for a post means Slack never delivered it to this Pod; a line that stops at a layer
   names the layer.
 - **Run record**: `triage/<YYYY-MM-DD>/<alert id>-<hash>/run.json` in `artifacts.s3` (the firing's start day and a
   hash of the firing key, so every Pod and thread names the same record): the alert event, the threads and their
   replies, the skill packs' versions, the triage's trace id, each run's id, trace id, state, timing, its whole
-  output and its evidence (each evidence entry's tool output capped at 4000 characters). Without a bucket, records
-  and ratings are only logged. A bucket policy that allows only `jobs/` must allow `triage/` too. A burst's record
-  also lists its `groups` (group key and labels).
+  output, its evidence (each evidence entry's tool output capped at 4000 characters) and the alert folders its
+  ListAlerts calls named (`folders`, for links to alert pages). Without a bucket, records
+  and ratings are only logged. A bucket policy that allows only `jobs/` must allow `triage/` too, and the bot's role
+  needs `s3:GetObject` on `triage/*` next to `s3:PutObject`: a follow-up after a restart reads `run.json` back. A
+  burst's record also lists its `groups` (group key and labels).

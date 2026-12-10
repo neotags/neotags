@@ -1,6 +1,7 @@
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 import { sharedStateErrors } from "../gateway/metrics.js";
+import type { TriageMemory } from "./followup.js";
 import type { Rendered } from "./render.js";
 
 /** One Slack message an alert firing was posted as: its channel and ts. */
@@ -14,6 +15,11 @@ export interface Snapshot {
   /** Grows with each phase, so a reply posted from an older snapshot can tell it is behind. */
   seq: number;
   rendered: Rendered;
+  /**
+   * The triage the threads show, named in each reply's metadata so a follow-up finds it: the firing's own, or for a
+   * burst member, its leader's. Missing on snapshots published before replies named it.
+   */
+  shows?: { firing: string; record: string };
 }
 
 /** A thread and the bot's reply in it: a ts once posted, "posting" while one Pod is posting it. */
@@ -56,6 +62,9 @@ export interface TriageRegistry {
   releaseReply(firing: string, thread: AlertThread): Promise<void>;
   publish(firing: string, s: Snapshot): Promise<void>;
   snapshot(firing: string): Promise<Snapshot | undefined>;
+  /** What a follow-up in one of the firing's threads is told of its triage; kept once the triage ends. */
+  remember(firing: string, m: TriageMemory): Promise<void>;
+  memory(firing: string): Promise<TriageMemory | undefined>;
   /** Records that this message carries `o2_alert` metadata: it is triaged by that, never parsed as text. */
   markExact(thread: AlertThread): Promise<void>;
   isExact(thread: AlertThread): Promise<boolean>;
@@ -90,6 +99,7 @@ interface Entry {
   threads: Map<string, ThreadState>;
   snapshot?: Snapshot;
   burst?: BurstState;
+  memory?: TriageMemory;
   expires: number;
 }
 
@@ -155,6 +165,14 @@ export class MemoryTriageRegistry implements TriageRegistry {
 
   async snapshot(firing: string): Promise<Snapshot | undefined> {
     return this.entry(firing).snapshot;
+  }
+
+  async remember(firing: string, m: TriageMemory): Promise<void> {
+    this.entry(firing).memory = m;
+  }
+
+  async memory(firing: string): Promise<TriageMemory | undefined> {
+    return this.entry(firing).memory;
   }
 
   async markExact(thread: AlertThread): Promise<void> {
@@ -224,12 +242,12 @@ return leader`;
 
 /**
  * The registry on Redis: `triage:claim:<firing>` (SET NX), `triage:threads:<firing>` and `triage:replies:<firing>`
- * (hashes by `<channel>/<ts>`; a reply is claimed with HSETNX), `triage:snapshot:<firing>`, all expiring after
- * REGISTRY_TTL_MS; `triage:exact:<channel>/<ts>` (EXACT_TTL_MS) and `triage:seen:<key>` (SET NX, the window). A
- * burst: `triage:burst-lead:<key>` (SET NX, the window; deleted early by closeBurst) names its leader's firing;
- * `triage:burst-members:<leader>` (a list, the leader too) and `triage:burst-gathered:<leader>` (the link, or
- * empty) expire after REGISTRY_TTL_MS. While Redis fails, this Pod's own registry answers: a firing may then be
- * analysed twice, never not at all.
+ * (hashes by `<channel>/<ts>`; a reply is claimed with HSETNX), `triage:snapshot:<firing>` and `triage:memory:<firing>`,
+ * all expiring after REGISTRY_TTL_MS; `triage:exact:<channel>/<ts>` (EXACT_TTL_MS) and `triage:seen:<key>` (SET NX,
+ * the window). A burst: `triage:burst-lead:<key>` (SET NX, the window; deleted early by closeBurst) names its
+ * leader's firing; `triage:burst-members:<leader>` (a list, the leader too) and `triage:burst-gathered:<leader>` (the
+ * link, or empty) expire after REGISTRY_TTL_MS. While Redis fails, this Pod's own registry answers: a firing may then
+ * be analysed twice, never not at all.
  */
 export class RedisTriageRegistry implements TriageRegistry {
   private local: MemoryTriageRegistry;
@@ -254,7 +272,13 @@ export class RedisTriageRegistry implements TriageRegistry {
   }
 
   private keys(firing: string) {
-    return { claim: `triage:claim:${firing}`, threads: `triage:threads:${firing}`, replies: `triage:replies:${firing}`, snapshot: `triage:snapshot:${firing}` };
+    return {
+      claim: `triage:claim:${firing}`,
+      threads: `triage:threads:${firing}`,
+      replies: `triage:replies:${firing}`,
+      snapshot: `triage:snapshot:${firing}`,
+      memory: `triage:memory:${firing}`,
+    };
   }
 
   join(firing: string, thread: AlertThread): Promise<void> {
@@ -344,6 +368,27 @@ export class RedisTriageRegistry implements TriageRegistry {
         return v ? (JSON.parse(v) as Snapshot) : undefined;
       },
       () => this.local.snapshot(firing),
+    );
+  }
+
+  remember(firing: string, m: TriageMemory): Promise<void> {
+    return this.op(
+      "remember",
+      async () => {
+        await this.client.set(this.keys(firing).memory, JSON.stringify(m), "PX", this.ttlMs);
+      },
+      () => this.local.remember(firing, m),
+    );
+  }
+
+  memory(firing: string): Promise<TriageMemory | undefined> {
+    return this.op(
+      "memory",
+      async () => {
+        const v = await this.client.get(this.keys(firing).memory);
+        return v ? (JSON.parse(v) as TriageMemory) : undefined;
+      },
+      () => this.local.memory(firing),
     );
   }
 

@@ -5,6 +5,7 @@ import { authorize } from "../guardrails/policy.js";
 import type { Router } from "../router/index.js";
 import { createSlackReader, type SlackReader, type SlackWebApi } from "../tools/slack.js";
 import { ALERT_EVENT_TYPE, alertEventIssue, parseAlertEvent, type AlertEvent } from "../triage/event.js";
+import type { FollowUp } from "../triage/followup.js";
 import { TRIAGE_COMMAND, type EventVia, type TriageCommand } from "../triage/service.js";
 import { parseAlertMessage, type AlertMessage } from "../triage/text.js";
 import type { Notifier, ReplyTarget, Task } from "../task.js";
@@ -27,6 +28,8 @@ export interface TriageHooks {
   onAlert(e: AlertEvent, via?: EventVia): Promise<void>;
   onMessage(m: AlertMessage, via?: EventVia): Promise<void>;
   onCommand(c: TriageCommand): Promise<void>;
+  /** True when the thread has a triage and the follow-up is the service's; false leaves the mention a task. */
+  onFollowUp(f: FollowUp): Promise<boolean>;
   onRate(value: string, user: string, where: { channel: string; messageTs?: string }): Promise<string | undefined>;
 }
 
@@ -174,26 +177,36 @@ export function createSlack(
     const user = event.user;
     if (!user || !context.botUserId) return;
     const text = stripMention(event.text, context.botUserId);
-    // `@bot triage` in an alert's thread in a triage channel: not a task, the triage service answers it.
+    // In a thread of a triage channel the triage service answers first: `@bot triage` triages the thread's alert, and
+    // anything else in a thread it triaged is a follow-up to that triage. Every other mention is a task.
     const command = TRIAGE_COMMAND.exec(text);
     const hooks = triage();
-    const isTriage = !!(command && hooks && event.thread_ts && event.thread_ts !== event.ts && cfg.triage.channels.includes(event.channel));
+    const threadTs = event.thread_ts && event.thread_ts !== event.ts ? event.thread_ts : undefined;
+    const inTriage = !!(hooks && threadTs && cfg.triage.channels.includes(event.channel));
     if (await dedupe.isDuplicate(eventId)) {
-      if (isTriage) log.info({ type: "app_mention", eventId, retry: context.retryNum, channel: event.channel, ts: event.thread_ts, user }, "triage: slack event delivered again");
+      if (inTriage) log.info({ type: "app_mention", eventId, retry: context.retryNum, channel: event.channel, ts: threadTs, user }, "triage: slack event delivered again");
       return;
     }
 
-    if (isTriage && command && hooks && event.thread_ts) {
+    if (inTriage && hooks && threadTs) {
       const decision = authorize({ allowedChannels: cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers }, event.channel, user);
       if (!decision.ok) {
         log.info({ eventId, user, channel: event.channel, reason: decision.reason }, "denied");
-        await safely("react", () => notifier.react({ kind: "slack", channel: event.channel, threadTs: event.thread_ts! }, event.ts, "no_entry_sign"), { eventId });
+        await safely("react", () => notifier.react({ kind: "slack", channel: event.channel, threadTs }, event.ts, "no_entry_sign"), { eventId });
         return;
       }
-      const c: TriageCommand = { channel: event.channel, threadTs: event.thread_ts, ts: event.ts, user, again: !!command[1] };
-      log.info({ type: "app_mention", eventId, retry: context.retryNum, channel: event.channel, ts: event.thread_ts, user }, "triage: slack event");
-      await safely("triage", () => hooks.onCommand(c), { eventId });
-      return;
+      log.info({ type: "app_mention", eventId, retry: context.retryNum, channel: event.channel, ts: threadTs, user, ...(!command && { followUp: true }) }, "triage: slack event");
+      if (command) {
+        const c: TriageCommand = { channel: event.channel, threadTs, ts: event.ts, user, again: !!command[1] };
+        await safely("triage", () => hooks.onCommand(c), { eventId });
+        return;
+      }
+      const f: FollowUp = { channel: event.channel, threadTs, ts: event.ts, user, text, botUserId: context.botUserId };
+      const taken = await hooks.onFollowUp(f).catch((err: unknown) => {
+        log.warn({ err, what: "triage follow-up", eventId }, "slack call failed");
+        return false;
+      });
+      if (taken) return;
     }
 
     await runTask({

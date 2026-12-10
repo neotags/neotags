@@ -30,19 +30,34 @@ const MAX_ENTRIES = 60;
  */
 export class Ledger {
   private byCall = new Map<string, Evidence>();
-  private list: Evidence[] = [];
+  private list: Evidence[];
   /** Alert id → folder id, from ListAlerts results: an alert's page needs its folder. */
   private folders = new Map<string, string>();
+  /** The next entry's number, after `prior`'s. */
+  private next: number;
+  private added = 0;
 
-  /** @param orgOf the O2 org an MCP server queries (its entry in triage.platforms, reversed). */
-  constructor(private orgOf: (server: string) => string | undefined) {}
+  /**
+   * @param orgOf the O2 org an MCP server queries (its entry in triage.platforms, reversed).
+   * @param prior an earlier run's entries the answer may cite too (a follow-up's triage), and the alert folders that run
+   *   learned, so its alert evidence still links to the alert's page; new entries are numbered after its ids.
+   */
+  constructor(
+    private orgOf: (server: string) => string | undefined,
+    prior: { evidence?: readonly Evidence[]; folders?: Readonly<Record<string, string>> } = {},
+  ) {
+    this.list = [...(prior.evidence ?? [])];
+    this.next = 1 + Math.max(0, ...this.list.map((e) => Number(e.id.slice(1)) || 0));
+    for (const [alert, folder] of Object.entries(prior.folders ?? {})) this.folders.set(alert, folder);
+  }
 
   /** RunInput.annotateTool: numbers a successful MCP call and tells the model how to cite it. */
   annotate = (call: { id: string; name: string; args: unknown; isError: boolean }): string | undefined => {
-    if (call.isError || !splitToolName(call.name) || this.list.length >= MAX_ENTRIES) return undefined;
+    if (call.isError || !splitToolName(call.name) || this.added >= MAX_ENTRIES) return undefined;
     const t = panelTool(call.name, call.args);
     if (!t.server) return undefined;
-    const id = `E${this.list.length + 1}`;
+    const id = `E${this.next++}`;
+    this.added++;
     const org = this.orgOf(t.server);
     const e: Evidence = { id, server: t.server, tool: t.tool, args: t.args, ...(org && { org }) };
     if (t.tool === "SearchSQL") {
@@ -72,6 +87,11 @@ export class Ledger {
 
   folderOf(alertId: string): string | undefined {
     return this.folders.get(alertId);
+  }
+
+  /** Alert id → folder id, as a record keeps it. */
+  folderMap(): Record<string, string> {
+    return Object.fromEntries(this.folders);
   }
 
   get(id: string): Evidence | undefined {

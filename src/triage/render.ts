@@ -33,6 +33,8 @@ interface Labels {
   notHelpful: string;
   groups: (n: number) => string;
   grouped: (others: number | undefined, link?: string) => string;
+  followUpPending: string;
+  followUpFailed: (reason: string) => string;
 }
 
 const LABELS: Record<Lang, Labels> = {
@@ -63,6 +65,8 @@ const LABELS: Record<Lang, Labels> = {
     groups: (n) => `*Groups (${n}):*`,
     grouped: (n, link) =>
       `:link: *Triage* · ${n === undefined ? "triaged with the other groups of this alert" : n === 0 ? "this group fired again within the alert's burst" : `triaged with ${n} other ${n === 1 ? "group" : "groups"} of this alert`}${link ? `: <${link}|see the triage>` : ", in the thread of its first post"}`,
+    followUpPending: ":mag: looking into it…",
+    followUpFailed: (why) => `:warning: I couldn't answer that (${why}). Ask again in a moment.`,
   },
   zh: {
     verdict: { real: ":red_circle: *真实告警*", false_positive: ":white_check_mark: *误报*", duplicate: ":link: *重复告警*", unconfirmed: ":grey_question: *未确认*" },
@@ -91,6 +95,8 @@ const LABELS: Record<Lang, Labels> = {
     groups: (n) => `*分组（${n}）：*`,
     grouped: (n, link) =>
       `:link: *Triage* · ${n === undefined ? "与本告警的其他分组一起分析" : n === 0 ? "该分组在本告警的这一批中再次触发" : `与本告警的其他 ${n} 个分组一起分析`}${link ? `：<${link}|查看分析>` : "，见其首条告警的线程"}`,
+    followUpPending: ":mag: 正在查看…",
+    followUpFailed: (why) => `:warning: 未能回答（${why}），请稍后再问。`,
   },
 };
 
@@ -190,11 +196,25 @@ function linked(build: (inline: boolean) => string) {
 /** Plain text of a field for the notification line: citations dropped. */
 const plain = (s: string) => s.replace(CITATION, "").replace(/\s+/g, " ").trim();
 
+/** Every evidence id a text cites, in order of first citation. */
+export function citedIn(text: string): string[] {
+  return [...new Set([...text.matchAll(CITATION)].flatMap((m) => m[1]!.match(/E\d+/g) ?? []))];
+}
+
 /** Every evidence id the output cites inline or lists, in order of first appearance: the ones the reply links. */
 export function citedIds(out: TriageOutput): string[] {
   const texts = [out.summary, out.problem, out.cause, out.impact, out.rule ?? "", ...out.actions.map((a) => a.action)];
-  const ids = texts.flatMap((t) => [...t.matchAll(CITATION)].flatMap((m) => m[1]!.match(/E\d+/g) ?? []));
-  return [...new Set([...ids, ...out.evidence.map((e) => e.id)])];
+  return [...new Set([...texts.flatMap(citedIn), ...out.evidence.map((e) => e.id)])];
+}
+
+/** The references: numbered links in order of first citation, labelled as the answer listed them, else by what ran. */
+function references(c: Citations, refs: ReadonlyMap<string, EvidenceRef>, labels: ReadonlyMap<string, string>, L: Labels) {
+  const items = c.order.slice(0, SHOWN_EVIDENCE).map((id, i) => {
+    const ref = refs.get(id)!;
+    const label = `[${i + 1}] ${esc(cut(labels.get(id) ?? ref.fallbackLabel, SHOWN_CHARS.label))}`;
+    return ref.url && ref.url.length + label.length + 3 <= CONTEXT_CHARS ? `<${ref.url}|${label}>` : label;
+  });
+  return items.length ? context(`*${L.references}*`, ...items) : undefined;
 }
 
 /**
@@ -256,13 +276,8 @@ export function renderTriage(o: {
   }
 
   c.include(out.evidence.map((e) => e.id));
-  const labels = new Map(out.evidence.map((e) => [e.id, e.label]));
-  const refs = c.order.slice(0, SHOWN_EVIDENCE).map((id, i) => {
-    const ref = o.refs.get(id)!;
-    const label = `[${i + 1}] ${esc(cut(labels.get(id) ?? ref.fallbackLabel, SHOWN_CHARS.label))}`;
-    return ref.url && ref.url.length + label.length + 3 <= CONTEXT_CHARS ? `<${ref.url}|${label}>` : label;
-  });
-  if (refs.length) blocks.push(context(`*${L.references}*`, ...refs));
+  const refBlock = references(c, o.refs, new Map(out.evidence.map((e) => [e.id, e.label])), L);
+  if (refBlock) blocks.push(refBlock);
 
   if (o.footer) blocks.push(context(footerText(L, o.footer)));
   if (o.ratingKey && full) {
@@ -344,6 +359,50 @@ export function renderNoFirstLook(lang: Lang): Rendered {
 export function renderFailed(reason: string, lang: Lang): Rendered {
   const t = LABELS[lang].failed(esc(cut(reason, 200)));
   return { text: t.replace(/^:warning: /, "").replace(/\*/g, ""), blocks: [context(t)] };
+}
+
+/** Longest follow-up answer shown: one section, with room under Slack's limit for its inline links. */
+const ANSWER_CHARS = 2800;
+
+/** Model Markdown to Slack mrkdwn, on text already escaped: headings and `**bold**` as *bold*, list marks as bullets. */
+const mrkdwn = (s: string) =>
+  s
+    .replace(/\*\*(.+?)\*\*/g, "*$1*")
+    // A heading is one bold line, whatever bold it had inside (`## **Why** it matters`, `## Why *now*`).
+    .replace(/^#{1,6}\s+(.+)$/gm, (_m, h: string) => `*${h.replace(/\*/g, "")}*`)
+    .replace(/^(\s*)[-*]\s+/gm, "$1• ");
+
+/**
+ * A follow-up's answer in the thread: the model's text, its citations as numbered links to O2 (the triage's evidence
+ * and the follow-up's own queries alike), the references, and how many queries it ran.
+ */
+export function renderFollowUp(o: {
+  answer: string;
+  refs: ReadonlyMap<string, EvidenceRef>;
+  /** The triage's labels of its evidence; the follow-up's own get the fallback label. */
+  labels: ReadonlyMap<string, string>;
+  lang: Lang;
+  footer: { queries: number; seconds: number };
+}): Rendered {
+  const L = LABELS[o.lang];
+  const c = new Citations(o.refs);
+  const blocks: unknown[] = [linked((inline) => mrkdwn(c.text(o.answer.trim(), ANSWER_CHARS, inline)))];
+  const refBlock = references(c, o.refs, o.labels, L);
+  if (refBlock) blocks.push(refBlock);
+  blocks.push(context(L.queries(o.footer.queries, o.footer.seconds)));
+  return { text: esc(cut(plain(o.answer).replace(/\*\*/g, ""), 200)), blocks };
+}
+
+/** A follow-up's reply while its run goes on. */
+export function renderFollowUpPending(lang: Lang): Rendered {
+  const t = LABELS[lang].followUpPending;
+  return { text: t.replace(/^:mag: /, ""), blocks: [context(t)] };
+}
+
+/** A follow-up's run gave no answer. */
+export function renderFollowUpFailed(reason: string, lang: Lang): Rendered {
+  const t = LABELS[lang].followUpFailed(esc(cut(reason, 200)));
+  return { text: t.replace(/^:warning: /, ""), blocks: [context(t)] };
 }
 
 /** What a rating's clicker is told. */
