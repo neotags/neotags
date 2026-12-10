@@ -249,6 +249,17 @@ function replyOf(m: SlackMessageLike, botUserId: string): ReplyMeta | undefined 
   };
 }
 
+/**
+ * Whether a thread is bound to a triage: it has a triage reply of this bot (not a follow-up's). The router reads it to
+ * offer the follow-up route; the same rule as `onFollowUp`, so a forged reply from another app binds nothing.
+ */
+export function hasTriageReply(messages: readonly { userId?: string; metadata?: SlackMessageLike["metadata"] }[], botUserId: string): boolean {
+  return messages.some((m) => {
+    const r = replyOf({ ...(m.userId && { user: m.userId }), ...(m.metadata && { metadata: m.metadata }) }, botUserId);
+    return !!r && !r.followUp;
+  });
+}
+
 /** A triage, by its firing and its run record: what a reply shows. */
 type TriageRef = NonNullable<Snapshot["shows"]>;
 
@@ -499,11 +510,9 @@ export class TriageService {
   }
 
   /**
-   * `@bot <question>` in a triage channel's thread, not a triage command: when the thread has a triage reply, a
-   * follow-up run answers it with the triage's memory and the thread so far. False when the mention is empty, the
-   * thread has no triage reply of this bot, or it can't be read, so the gateway routes the mention as any other.
-   * Every other mention in a triaged thread is a follow-up: the kb skills aren't reachable there until the router
-   * (SRE-114) resolves intent first.
+   * `@bot <question>` in a triage channel's thread that the router sent to the `triage-followup` route: when the
+   * thread has a triage reply, a follow-up run answers it with the triage's memory and the thread so far. False when
+   * the mention is empty, the thread has no triage reply of this bot, or it can't be read; the route then says so.
    */
   async onFollowUp(f: FollowUp): Promise<boolean> {
     const t = this.o.cfg.triage;

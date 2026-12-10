@@ -22,6 +22,8 @@ export interface Task {
   files?: number;
   /** True when the task came from a 1:1 DM with the bot: no mention, and no channel thread to record. */
   dm?: boolean;
+  /** The bot's own Slack user id: only its messages bind a thread to a triage. */
+  botUserId?: string;
 }
 
 export interface Notifier {

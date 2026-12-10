@@ -19,6 +19,8 @@ export interface SlackMessage {
   /** The same files with what is needed to fetch them. */
   attachments?: SlackFile[];
   bot: boolean;
+  /** Message metadata (event type and payload): the router reads a thread's alert and triage replies from it. */
+  metadata?: { event_type?: string; event_payload?: unknown };
 }
 
 export type ChannelKind =
@@ -57,6 +59,7 @@ interface RawMessage {
   text?: string;
   subtype?: string;
   files?: RawFile[];
+  metadata?: { event_type?: string; event_payload?: unknown };
 }
 
 interface RawFile {
@@ -75,7 +78,7 @@ interface RawFile {
 /** The slice of the Slack Web API we use (structural, so tests can fake it). */
 export interface SlackWebApi {
   conversations: {
-    replies(a: { channel: string; ts: string; cursor?: string; limit?: number }): Promise<{
+    replies(a: { channel: string; ts: string; cursor?: string; limit?: number; include_all_metadata?: boolean }): Promise<{
       messages?: RawMessage[];
       response_metadata?: { next_cursor?: string };
     }>;
@@ -151,7 +154,7 @@ export function createSlackReader(api: SlackWebApi, dl?: SlackDownloadSettings):
       const raw: RawMessage[] = [];
       let cursor: string | undefined;
       do {
-        const r = await api.conversations.replies({ channel, ts: threadTs, cursor, limit: 200 });
+        const r = await api.conversations.replies({ channel, ts: threadTs, cursor, limit: 200, include_all_metadata: true });
         raw.push(...(r.messages ?? []));
         cursor = r.response_metadata?.next_cursor || undefined;
       } while (cursor && raw.length < MAX_MESSAGES);
@@ -167,6 +170,7 @@ export function createSlackReader(api: SlackWebApi, dl?: SlackDownloadSettings):
           files: (m.files ?? []).map((f) => f.name || f.title || "file"),
           attachments: (m.files ?? []).map(toFile).filter((f): f is SlackFile => Boolean(f)),
           bot: Boolean(m.bot_id),
+          ...(m.metadata && { metadata: m.metadata }),
         });
       }
       return out;

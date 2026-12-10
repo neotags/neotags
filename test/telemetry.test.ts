@@ -8,8 +8,8 @@ import { endChatSpan, inSpan, MAX_PROMPT_CHARS, recordedPrompt, startChatSpan } 
 import { PiLlmClient } from "../src/agent/llm.js";
 import { createGateway } from "../src/agent/models.js";
 import { loadConfig } from "../src/config/index.js";
-import { Router } from "../src/router/index.js";
-import type { Skill, SkillContext } from "../src/skills/types.js";
+import { routerFor } from "./router-fakes.js";
+import type { ScriptedSkill, SkillContext } from "../src/skills/types.js";
 import type { Task } from "../src/task.js";
 import { messageText, thinkingChars } from "../src/agent/message.js";
 import { ReportingExporter, startTelemetry, telemetryResource, tracingEnabled } from "../src/telemetry/index.js";
@@ -94,11 +94,11 @@ describe("traces", () => {
   it("puts the routing call and every skill LLM attempt under one task span, with usage and no content by default", async () => {
     const complete = vi
       .fn()
-      .mockResolvedValueOnce(msg({ content: [{ type: "text", text: '{"skill":"echo"}' }] }))
+      .mockResolvedValueOnce(msg({ content: [{ type: "text", text: '{"route":"echo"}' }] }))
       .mockResolvedValueOnce(msg({ stopReason: "error", errorMessage: "503 upstream" }))
       .mockResolvedValueOnce(msg());
     const llm = new PiLlmClient({ complete, timeoutMs: 1000, maxRetries: 1, sleep: async () => {}, policy });
-    const skill: Skill = {
+    const skill: ScriptedSkill = {
       name: "echo",
       description: "echo",
       run: async (_task, ctx) => void (await ctx.llm.chat([{ role: "user", content: "secret thread" }], { purpose: "answer" })),
@@ -107,7 +107,7 @@ describe("traces", () => {
       id: "T1", source: "slack", actor: { id: "U1" }, text: "hello",
       reply: { kind: "slack", channel: "C1", threadTs: "100" }, thread: { ts: "100" },
     };
-    const router = new Router({
+    const router = routerFor({
       botName: "moose", notifier: { reply: async () => {}, react: async () => {} }, skills: [skill], llm, log,
       context: () => ({ llm }) as unknown as SkillContext,
     });
@@ -116,12 +116,12 @@ describe("traces", () => {
     const spans = await flushed();
     const byName = (n: string) => spans.filter((s) => s.name === n);
     const [root] = byName("invoke_agent slack");
-    const [skillSpan] = byName("skill echo");
+    const [skillSpan] = byName("route echo");
     const [intent] = byName("intent");
     const chats = byName("chat m1");
     expect(root!.attributes).toMatchObject({
       "gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": "slack", "gen_ai.agent.id": "slack", "neotags.bot.name": "moose",
-      "neotags.task.id": "T1", "neotags.skill": "echo", "user.id": "U1", "gen_ai.conversation.id": "C1:100", "session.id": "C1:100",
+      "neotags.task.id": "T1", "neotags.route": "echo", "neotags.skill": "echo", "user.id": "U1", "gen_ai.conversation.id": "C1:100", "session.id": "C1:100",
     });
     expect(chats).toHaveLength(3); // router + a failed attempt + its retry: each billed call is its own span
     expect(chats.every((s) => s.attributes["gen_ai.conversation.id"] === "C1:100")).toBe(true);
@@ -132,7 +132,8 @@ describe("traces", () => {
 
     const [routing, failed, answer] = chats;
     expect(intent!.parentSpanContext?.spanId).toBe(root!.spanContext().spanId);
-    expect(intent!.attributes).toMatchObject({ "neotags.intent.skill": "echo", "neotags.intent.matched": true, "neotags.intent.files": 0 });
+    expect(intent!.attributes).toMatchObject({ "neotags.intent.route": "echo", "neotags.intent.kind": "scripted", "neotags.intent.via": "llm", "neotags.intent.skill": "echo", "neotags.intent.matched": true, "neotags.intent.files": 0, "neotags.intent.bound": false });
+    expect(skillSpan!.attributes).toMatchObject({ "neotags.route": "echo", "neotags.route.kind": "scripted" });
     expect(routing!.parentSpanContext?.spanId).toBe(intent!.spanContext().spanId);
     expect(routing!.attributes).toMatchObject({ "neotags.llm.purpose": "router", "neotags.llm.chain": "gate", "gen_ai.output.type": "json" });
     expect(failed!.status).toMatchObject({ code: 2, message: "503 upstream" });
@@ -149,20 +150,20 @@ describe("traces", () => {
 describe("intent traces", () => {
   beforeEach(() => exporter.reset());
 
-  it("records an invalid routing reply and an unknown skill on the intent span", async () => {
+  it("records an invalid routing reply and an unknown route on the intent span", async () => {
     const complete = vi
       .fn()
       .mockResolvedValueOnce(msg({ content: [{ type: "text", text: "not json" }] }))
-      .mockResolvedValueOnce(msg({ content: [{ type: "text", text: '{"skill":"deploy"}' }] }));
+      .mockResolvedValueOnce(msg({ content: [{ type: "text", text: '{"route":"deploy"}' }] }));
     const llm = new PiLlmClient({ complete, timeoutMs: 1000, maxRetries: 0, policy });
-    const router = new Router({
+    const router = routerFor({
       botName: "moose", notifier: { reply: async () => {}, react: async () => {} }, skills: [], llm, log,
       context: () => ({ llm }) as unknown as SkillContext,
     });
     await router.handle({ id: "T2", source: "slack", actor: { id: "U1" }, text: "deploy it", reply: { kind: "slack", channel: "C1" } });
     const spans = await flushed();
     const [intent] = spans.filter((s) => s.name === "intent");
-    expect(intent!.attributes).toMatchObject({ "neotags.intent.skill": "deploy", "neotags.intent.matched": false, "neotags.intent.invalid_replies": 1 });
+    expect(intent!.attributes).toMatchObject({ "neotags.intent.route": "deploy", "neotags.intent.skill": "deploy", "neotags.intent.matched": false, "neotags.intent.invalid_replies": 1 });
     expect(spans.filter((s) => s.name === "chat m1" && s.parentSpanContext?.spanId === intent!.spanContext().spanId)).toHaveLength(2);
     expect(spans.find((s) => s.name === "invoke_agent slack")!.attributes["neotags.skill"]).toBe("none");
   });

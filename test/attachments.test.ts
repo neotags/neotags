@@ -3,7 +3,7 @@ import JSZip from "jszip";
 import { pino } from "pino";
 import { describe, expect, it, vi } from "vitest";
 import type { LlmClient } from "../src/agent/llm.js";
-import { Router } from "../src/router/index.js";
+import { routerFor } from "./router-fakes.js";
 import { createKbAsk, pickSources, searchFailure, toMrkdwn } from "../src/skills/kb-ask/index.js";
 import { createKbCollect } from "../src/skills/kb-collect/index.js";
 import { sampleSections } from "../src/skills/kb-files/describe.js";
@@ -615,9 +615,9 @@ describe("kb-ask", () => {
 
 describe("router", () => {
   it("offers all three skills to the LLM router", async () => {
-    const chat = vi.fn(async () => ({ text: JSON.stringify({ skill: "kb-ask" }), usage: { promptTokens: 1, completionTokens: 1 } }));
+    const chat = vi.fn(async () => ({ text: JSON.stringify({ route: "kb-ask" }), usage: { promptTokens: 1, completionTokens: 1 } }));
     const f = fakes({ hits: [{ title: "T", content: "c" }], llmReply: "ok [1]" });
-    const router = new Router({
+    const router = routerFor({
       botName: "moose", notifier: f.ctx.notifier, llm: { chat }, log, context: () => f.ctx,
       skills: [createKbCollect(), createKbFiles(), createKbAsk()],
     });
@@ -633,9 +633,9 @@ describe("router", () => {
 
   // The model's choice itself is not testable here; these pin what it is told.
   const promptFor = async (skills: ReturnType<typeof createKbAsk>[]) => {
-    const chat = vi.fn(async () => ({ text: JSON.stringify({ skill: "none" }), usage: { promptTokens: 1, completionTokens: 1 } }));
+    const chat = vi.fn(async () => ({ text: JSON.stringify({ route: "none" }), usage: { promptTokens: 1, completionTokens: 1 } }));
     const f = fakes();
-    await new Router({ botName: "moose", notifier: f.ctx.notifier, llm: { chat }, log, context: () => f.ctx, skills }).handle(
+    await routerFor({ botName: "moose", notifier: f.ctx.notifier, llm: { chat }, log, context: () => f.ctx, skills }).handle(
       task({ text: "what's the max bandwidth supported by NVIDIA SN5600 Ethernet switch", thread: undefined }),
     );
     return (chat.mock.calls[0] as unknown as [{ content: string }[]])[0][0]!.content;
@@ -643,21 +643,21 @@ describe("router", () => {
 
   it("sends questions no other skill claims to the default-for-questions skill, not to 'none'", async () => {
     const system = await promptFor([createKbCollect(), createKbFiles(), createKbAsk()]);
-    expect(system).toMatch(/question or request for information that no other skill handles goes to kb-ask, even when it does not mention the knowledge base/);
+    expect(system).toMatch(/question or request for information that no other route handles goes to kb-ask\./);
     expect(system).toMatch(/Use "none" only for greetings, small talk/);
     expect(system).toMatch(/even when the KB is not mentioned/); // the skill description says so too
   });
 
   it("adds no such rule when no skill is the default (the router keeps its old behavior)", async () => {
     const system = await promptFor([createKbCollect(), createKbFiles()]);
-    expect(system).not.toMatch(/no other skill handles/);
-    expect(system).toMatch(/or "none" if no skill clearly applies/);
+    expect(system).not.toMatch(/no other route handles/);
+    expect(system).toMatch(/or "none" if no route clearly applies/);
   });
 
   it("tells the router when the message itself carries files", async () => {
-    const chat = vi.fn(async () => ({ text: JSON.stringify({ skill: "none" }), usage: { promptTokens: 1, completionTokens: 1 } }));
+    const chat = vi.fn(async () => ({ text: JSON.stringify({ route: "none" }), usage: { promptTokens: 1, completionTokens: 1 } }));
     const f = fakes();
-    const router = new Router({ botName: "moose", notifier: f.ctx.notifier, llm: { chat }, log, context: () => f.ctx, skills: [createKbCollect(), createKbFiles()] });
+    const router = routerFor({ botName: "moose", notifier: f.ctx.notifier, llm: { chat }, log, context: () => f.ctx, skills: [createKbCollect(), createKbFiles()] });
     await router.handle(task({ text: "save the file", thread: undefined, files: 1 }));
     await router.handle(task({ text: "save the file", thread: undefined }));
     const system = (i: number) => (chat.mock.calls[i] as unknown as [{ content: string }[]])[0][0]!.content;
@@ -666,9 +666,9 @@ describe("router", () => {
   });
 
   it("counts the thread's files when the mention is a reply without its own upload", async () => {
-    const chat = vi.fn(async () => ({ text: JSON.stringify({ skill: "none" }), usage: { promptTokens: 1, completionTokens: 1 } }));
+    const chat = vi.fn(async () => ({ text: JSON.stringify({ route: "none" }), usage: { promptTokens: 1, completionTokens: 1 } }));
     const f = fakes({ messages: [msg("100", [att("F1", "spec.pdf")]), msg("102", [], "@moose save the file")] });
-    const router = new Router({ botName: "moose", notifier: f.ctx.notifier, llm: { chat }, log, context: () => f.ctx, skills: [createKbCollect(), createKbFiles()] });
+    const router = routerFor({ botName: "moose", notifier: f.ctx.notifier, llm: { chat }, log, context: () => f.ctx, skills: [createKbCollect(), createKbFiles()] });
     await router.handle(task({ text: "save the file" }));
     const system = (chat.mock.calls[0] as unknown as [{ content: string }[]])[0][0]!.content;
     expect(system).toMatch(/inside a thread; 1 file was shared in this thread/);
@@ -681,9 +681,9 @@ describe("router", () => {
   });
 
   it("still answers a 'none' decision with the help text", async () => {
-    const chat = vi.fn(async () => ({ text: JSON.stringify({ skill: "none" }), usage: { promptTokens: 1, completionTokens: 1 } }));
+    const chat = vi.fn(async () => ({ text: JSON.stringify({ route: "none" }), usage: { promptTokens: 1, completionTokens: 1 } }));
     const f = fakes();
-    await new Router({ botName: "moose", notifier: f.ctx.notifier, llm: { chat }, log, context: () => f.ctx, skills: [createKbAsk()] }).handle(task({ text: "thanks!", thread: undefined }));
+    await routerFor({ botName: "moose", notifier: f.ctx.notifier, llm: { chat }, log, context: () => f.ctx, skills: [createKbAsk()] }).handle(task({ text: "thanks!", thread: undefined }));
     expect(f.sent[0]!.text).toMatch(/not sure what you need/);
   });
 });

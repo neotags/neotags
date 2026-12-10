@@ -6,7 +6,7 @@ import type { Router } from "../router/index.js";
 import { createSlackReader, type SlackReader, type SlackWebApi } from "../tools/slack.js";
 import { ALERT_EVENT_TYPE, alertEventIssue, parseAlertEvent, type AlertEvent } from "../triage/event.js";
 import type { FollowUp } from "../triage/followup.js";
-import { TRIAGE_COMMAND, type EventVia, type TriageCommand } from "../triage/service.js";
+import type { EventVia, TriageCommand } from "../triage/service.js";
 import { parseAlertMessage, type AlertMessage } from "../triage/text.js";
 import type { Notifier, ReplyTarget, Task } from "../task.js";
 import { Dedupe, type EventDedupe } from "./dedupe.js";
@@ -23,12 +23,15 @@ export interface SlackDeps {
   slack: SlackReader;
 }
 
-/** Alert triage's entry points (src/triage/service.ts); read on each event, since triage starts after the gateway. */
+/**
+ * Alert triage's entry points (src/triage/service.ts); read on each event, since triage starts after the gateway. The
+ * gateway calls the alert and rating ones; mentions reach `onCommand` and `onFollowUp` through the router's triage routes.
+ */
 export interface TriageHooks {
   onAlert(e: AlertEvent, via?: EventVia): Promise<void>;
   onMessage(m: AlertMessage, via?: EventVia): Promise<void>;
   onCommand(c: TriageCommand): Promise<void>;
-  /** True when the thread has a triage and the follow-up is the service's; false leaves the mention a task. */
+  /** True when the thread has a triage and the follow-up was taken. */
   onFollowUp(f: FollowUp): Promise<boolean>;
   onRate(value: string, user: string, where: { channel: string; messageTs?: string }): Promise<string | undefined>;
 }
@@ -115,6 +118,7 @@ export function createSlack(
     text: string;
     files?: number;
     dm?: boolean;
+    botUserId?: string;
   }
 
   /**
@@ -153,6 +157,7 @@ export function createSlack(
           ...(input.threadTs && { thread: { ts: input.threadTs } }),
           ...(input.files && { files: input.files }),
           ...(input.dm && { dm: true }),
+          ...(input.botUserId && { botUserId: input.botUserId }),
         };
         log.info({ taskId: task.id, user, channel, ...(input.dm && { dm: true }) }, "task received");
         try {
@@ -177,37 +182,7 @@ export function createSlack(
     const user = event.user;
     if (!user || !context.botUserId) return;
     const text = stripMention(event.text, context.botUserId);
-    // In a thread of a triage channel the triage service answers first: `@bot triage` triages the thread's alert, and
-    // anything else in a thread it triaged is a follow-up to that triage. Every other mention is a task.
-    const command = TRIAGE_COMMAND.exec(text);
-    const hooks = triage();
-    const threadTs = event.thread_ts && event.thread_ts !== event.ts ? event.thread_ts : undefined;
-    const inTriage = !!(hooks && threadTs && cfg.triage.channels.includes(event.channel));
-    if (await dedupe.isDuplicate(eventId)) {
-      if (inTriage) log.info({ type: "app_mention", eventId, retry: context.retryNum, channel: event.channel, ts: threadTs, user }, "triage: slack event delivered again");
-      return;
-    }
-
-    if (inTriage && hooks && threadTs) {
-      const decision = authorize({ allowedChannels: cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers }, event.channel, user);
-      if (!decision.ok) {
-        log.info({ eventId, user, channel: event.channel, reason: decision.reason }, "denied");
-        await safely("react", () => notifier.react({ kind: "slack", channel: event.channel, threadTs }, event.ts, "no_entry_sign"), { eventId });
-        return;
-      }
-      log.info({ type: "app_mention", eventId, retry: context.retryNum, channel: event.channel, ts: threadTs, user, ...(!command && { followUp: true }) }, "triage: slack event");
-      if (command) {
-        const c: TriageCommand = { channel: event.channel, threadTs, ts: event.ts, user, again: !!command[1] };
-        await safely("triage", () => hooks.onCommand(c), { eventId });
-        return;
-      }
-      const f: FollowUp = { channel: event.channel, threadTs, ts: event.ts, user, text, botUserId: context.botUserId };
-      const taken = await hooks.onFollowUp(f).catch((err: unknown) => {
-        log.warn({ err, what: "triage follow-up", eventId }, "slack call failed");
-        return false;
-      });
-      if (taken) return;
-    }
+    if (await dedupe.isDuplicate(eventId)) return;
 
     await runTask({
       eventId,
@@ -217,6 +192,7 @@ export function createSlack(
       ...(event.thread_ts && { threadTs: event.thread_ts }),
       text,
       files: fileCount(event),
+      botUserId: context.botUserId,
     });
   });
 
@@ -254,6 +230,7 @@ export function createSlack(
       text: context.botUserId ? stripMention(e.text, context.botUserId) : e.text,
       files: fileCount(e),
       dm: true,
+      ...(context.botUserId && { botUserId: context.botUserId }),
     });
   });
 
