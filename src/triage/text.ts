@@ -68,7 +68,7 @@ export function parseAlertMessage(event: unknown): AlertMessage | undefined {
   const rawTitle = first?.title || first?.pretext || text.split("\n").find((l) => l.trim()) || "";
   const title = cleanTitle(rawTitle);
   if (!title) return undefined;
-  const links = [...new Set(JSON.stringify([e.text, e.blocks, e.attachments]).match(LINK) ?? [])];
+  const links = linksOf(e);
   return {
     channel: e.channel,
     ts: e.ts,
@@ -80,3 +80,6 @@ export function parseAlertMessage(event: unknown): AlertMessage | undefined {
     hasO2Metadata: e.metadata?.event_type === ALERT_EVENT_TYPE,
   };
 }
+
+/** A message's http(s) links (text, blocks, attachments), in order, without duplicates. */
+export const linksOf = (m: Pick<RawMessage, "text" | "blocks" | "attachments">): string[] => [...new Set(JSON.stringify([m.text, m.blocks, m.attachments]).match(LINK) ?? [])];

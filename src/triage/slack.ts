@@ -12,6 +12,7 @@ export interface TriageWebApi {
   };
   conversations: {
     history(a: { channel: string; latest: string; oldest: string; inclusive: true; limit: 1; include_all_metadata: true }): Promise<{ messages?: SlackMessageLike[] }>;
+    replies(a: { channel: string; ts: string; limit: number }): Promise<{ messages?: SlackMessageLike[] }>;
   };
 }
 
@@ -21,6 +22,8 @@ interface TextObj {
 /** A message as the Web API returns it: what triage reads of it. */
 export interface SlackMessageLike {
   ts?: string;
+  /** The person who posted it (absent on a bot's post). */
+  user?: string;
   bot_id?: string;
   subtype?: string;
   thread_ts?: string;
@@ -79,6 +82,11 @@ export function triageSlack(api: TriageWebApi, gapMs = CHANNEL_GAP_MS): TriageSl
     async message(channel: string, ts: string) {
       const r = await api.conversations.history({ channel, latest: ts, oldest: ts, inclusive: true, limit: 1, include_all_metadata: true });
       return r.messages?.[0];
+    },
+    async replies(channel: string, threadTs: string) {
+      // The first page: the oldest replies, which is where the report and its context are.
+      const r = await api.conversations.replies({ channel, ts: threadTs, limit: 50 });
+      return (r.messages ?? []).filter((m) => m.ts !== threadTs);
     },
     async notice(channel: string, threadTs: string, user: string, text: string) {
       await api.chat.postEphemeral({ channel, user, thread_ts: threadTs, text });

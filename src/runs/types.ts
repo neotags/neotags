@@ -131,6 +131,14 @@ export interface RunLimits {
 export interface RunUsage {
   inputTokens: number;
   outputTokens: number;
+  /**
+   * How the model's responses ended, counted by stop reason (`toolUse`, `stop`, `length`: it hit the output cap,
+   * `error`, `aborted`), the largest response's output tokens and the output cap they ran under: so a run that ran
+   * out of output budget shows it in its log line.
+   */
+  stopReasons?: Record<string, number>;
+  maxResponseOutputTokens?: number;
+  maxOutputTokens?: number;
 }
 
 export interface RunResult {

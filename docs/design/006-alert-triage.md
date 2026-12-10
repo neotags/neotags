@@ -308,11 +308,17 @@ What step 1 implements, and where it differs from §2 to §7:
 - **On request** (`TriageService.onCommand`, `src/gateway/slack.ts`): `@bot triage` (also `triage this`, `triage
   it`, each with `again`; nothing longer, so a question about an alert stays a question) in a thread of a triage
   channel, from a user the Slack allowlists admit. The bot reads the thread's first message with
-  `include_all_metadata`: its `o2_alert` metadata gives the exact firing, else it is read as a text alert. The
-  firing is triaged whatever its state (resolved, repeated, posted before the bot listened), and the run is told
-  it was asked for and, when it is over, how it ended. A firing triaged already only gets an ephemeral pointer to
-  that reply; `again` runs a new triage under its own record key and posts a new reply. Answers that start nothing
-  (not an alert thread, another platform's alert) are ephemeral too.
+  `include_all_metadata`: its `o2_alert` metadata gives the exact firing; a bot post that links to a listed
+  platform is read as a text alert. The firing is triaged whatever its state (resolved, repeated, posted before
+  the bot listened), and the run is told it was asked for and, when it is over, how it ended. Any other thread (a
+  person's report, another tool's post, a routine's notice) is triaged as the issue it reports: the runs get the
+  first message and the replies before the request (`thread`, at most 6000 characters), are asked what drove the
+  problem and not only what failed, and query the platform and org the first message links to, else
+  `triage.requestOrg` (default: the first platform's first org). It is one firing per thread, its onset the first
+  message's time; the record is `triage/<day>/request-<hash>/` and the footer says "not an alert, triaged on
+  request". A thread triaged already only gets an ephemeral pointer to that reply; `again` runs a new triage under
+  its own record key and posts a new reply. Requests that start nothing (the first message can't be read, another
+  platform's alert) are ephemeral too, and logged with why.
 - **One triage per firing, every thread** (`src/triage/registry.ts`): an alert with several Slack destinations
   posts the same firing to several channels. Each post's thread joins the firing; the first event claims it, and
   that Pod runs the triage once and posts or updates the reply in every thread that has joined. A thread whose
@@ -400,7 +406,9 @@ What step 1 implements, and where it differs from §2 to §7:
   3. *Decision*: `triage: alert event`, or `triage: alert not triaged` with why (not a triage channel, an edit,
      status not firing, a re-fire, platform or org not listed); for a post read as text, `triage: post not read as
      text` with why (it has metadata, text alerts off, bot not listed, resolved, no platform link, its metadata
-     event arrived).
+     event arrived); for `@bot triage`, `triage requested` (with the identity: `o2`, `text`, `request`), or `triage:
+     request not triaged` with why (first message not read, platform or org not listed, being triaged, triaged
+     already).
   4. *Claim*: `triage: firing claimed`, `triage: firing joined a burst` (with its `leader`), or `triage: another
      thread of a firing under triage`; `triage: burst never gathered; triaging the firing alone` (warn) for a member
      whose leader never gathered.

@@ -27,6 +27,7 @@ interface Labels {
   queries: (n: number, seconds: number) => string;
   onset: (at: string) => string;
   firstPosted: (at: string) => string;
+  requested: (at: string) => string;
   unfinished: (reason: string) => string;
   helpful: string;
   notHelpful: string;
@@ -55,6 +56,7 @@ const LABELS: Record<Lang, Labels> = {
     queries: (n, s) => `${n} queries · ${s} s`,
     onset: (at) => `onset ${at}`,
     firstPosted: (at) => `first posted ${at} · identified from the message text`,
+    requested: (at) => `posted ${at} · not an alert, triaged on request`,
     unfinished: (why) => `the full triage didn't finish (${why}): this is the first look`,
     helpful: "👍 Helpful",
     notHelpful: "👎 Not helpful",
@@ -82,6 +84,7 @@ const LABELS: Record<Lang, Labels> = {
     queries: (n, s) => `${n} 次查询 · ${s} 秒`,
     onset: (at) => `触发 ${at}`,
     firstPosted: (at) => `首次发布 ${at} · 按消息文本识别`,
+    requested: (at) => `发布 ${at} · 非告警消息，应请求分析`,
     unfinished: (why) => `完整分析未完成（${why}），以上为初步结论`,
     helpful: "👍 有帮助",
     notHelpful: "👎 没帮助",
@@ -128,7 +131,7 @@ export interface TriageFooter {
   seconds: number;
   /** The firing's start (µs) and how the alert was identified. */
   onsetUs: number;
-  identity: "o2" | "text";
+  identity: "o2" | "text" | "request";
   /** The full run gave no answer: why, and the first look is what is shown. */
   unfinished?: string;
 }
@@ -277,7 +280,8 @@ export function renderTriage(o: {
 }
 
 function footerText(L: Labels, f: TriageFooter): string {
-  const onset = f.identity === "o2" ? L.onset(utc(f.onsetUs)) : L.firstPosted(utc(f.onsetUs));
+  const at = utc(f.onsetUs);
+  const onset = f.identity === "o2" ? L.onset(at) : f.identity === "text" ? L.firstPosted(at) : L.requested(at);
   return f.unfinished ? `${L.unfinished(esc(cut(f.unfinished, 200)))} · ${onset}` : `${L.queries(f.queries, f.seconds)} · ${onset}`;
 }
 
