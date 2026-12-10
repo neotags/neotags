@@ -146,11 +146,12 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
     log.error({ err }, "failed to stop cleanly");
     code = 1;
   }
-  // Slack tasks are short; agent runs get agent.drainSec, which the pod's grace period must cover.
+  // Slack tasks are short, except an agent route's, which waits for its run and posts the answer: with agent routes they
+  // get agent.drainSec too, which the pod's grace period must cover.
   // Routine periods are interrupted at once, not failed: their lease is released and the fire command submits the
   // period again, to a Pod that is not going away.
   const [tasksDone, runsDone, periodsDone, triagesDone] = await Promise.all([
-    slackGateway.drain(DRAIN_TIMEOUT_MS),
+    slackGateway.drain(hasAgentRoutes(cfg) ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS),
     runs?.drain(cfg.agent.drainSec * 1000) ?? true,
     routines?.drain(DRAIN_TIMEOUT_MS) ?? true,
     triage?.drain(cfg.agent.drainSec * 1000) ?? true,

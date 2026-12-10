@@ -96,7 +96,11 @@ const fileSchema = z.object({
   // request after the mention, case-insensitive, checked before the router's LLM.
   routes: z
     .record(
-      z.string().regex(/^[a-z][a-z0-9-]*$/, "a route name is lowercase letters, digits and dashes"),
+      z
+        .string()
+        .regex(/^[a-z][a-z0-9-]*$/, "a route name is lowercase letters, digits and dashes")
+        // The router LLM answers "none" for no route.
+        .refine((n) => n !== "none", "none is reserved: the router's answer for no route"),
       z.strictObject({
         description: z.string().min(1).optional(),
         packs: z.array(z.string().min(1)).optional(),

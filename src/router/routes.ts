@@ -37,6 +37,8 @@ export interface Route {
   triggers: RegExp[];
   /** Whether the route can be chosen here at all; one that can't is neither offered nor matched. */
   available(c: RouteContext): boolean;
+  /** Whether the LLM may choose it here, when available; default yes. False keeps it to its triggers. */
+  offered?(c: RouteContext): boolean;
   /** Receives questions no other route claims, instead of "none" (the first available one that says so). */
   defaultFor?(c: RouteContext): boolean;
   /** `match` is the trigger's match when a trigger chose the route. */
@@ -97,14 +99,16 @@ export function triageRoutes(hooks: () => TriageRouteHooks | undefined, notifier
       name: "triage",
       kind: "triage",
       description:
-        "Investigate the alert or issue this thread reports, with OpenObserve logs, metrics and alert history, and post a verdict (e.g. 'triage this', 'is this alert real?', 'look into this alert').",
+        "Start an investigation of the alert or issue this thread reports, with OpenObserve logs, metrics and alert history, and post a verdict (e.g. 'triage this', 'look into this alert').",
       triggers: [TRIAGE_COMMAND],
       available: (c) => c.triageChannel && !!hooks(),
-      async run(task, _c, match) {
+      // In a triaged thread a question is a follow-up; a new triage there takes the `triage again` command.
+      offered: (c) => !c.boundTriage,
+      async run(task) {
         const h = hooks();
         if (!h || !task.thread || !task.triggerTs) return;
         log.info({ type: "app_mention", ...where(task) }, "triage: slack event");
-        await h.onCommand({ channel: task.reply.channel, threadTs: task.thread.ts, ts: task.triggerTs, user: task.actor.id, again: !!match?.[1] });
+        await h.onCommand({ channel: task.reply.channel, threadTs: task.thread.ts, ts: task.triggerTs, user: task.actor.id, again: !!TRIAGE_COMMAND.exec(task.text)?.[1] });
       },
     },
     {

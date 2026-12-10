@@ -24,7 +24,7 @@ The structure has drifted the same way. AGENTS.md says everything flows through 
 
 | Entry | Decides | Does the work | Delivers |
 |---|---|---|---|
-| Slack mention | router (triage first in a triage channel's threads) | scripted skill | Notifier |
+| Slack mention | router (fixed triggers, then one LLM call) | scripted skill | Notifier |
 | OpenObserve panel | fixed | agent run | SSE stream to the panel |
 | Alert post in Slack | triage's own rules | agent run | triage posts itself |
 | Schedule | fixed | pipeline + agent run | Outbox |

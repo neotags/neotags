@@ -59,7 +59,7 @@ export function routineTypes(index: SkillPackIndex): Map<string, RoutineType> {
  * routine's type must have one, its `params` must pass the type's schema, and the classify output schema it names
  * must exist. (A pipeline's packs that declare `sandbox` are routinePackIssues.)
  */
-export function stepPackIssues(cfg: Pick<Config, "routines" | "agent">, index: SkillPackIndex): string[] {
+export function stepPackIssues(cfg: Pick<Config, "routines" | "agent" | "routes">, index: SkillPackIndex): string[] {
   const issues: string[] = [];
   const steps = index.list().filter((p) => p.pipeline);
   const stepNames = new Set(steps.map((p) => p.name));
@@ -68,6 +68,9 @@ export function stepPackIssues(cfg: Pick<Config, "routines" | "agent">, index: S
   for (const [type, packs] of byType) if (packs.length > 1) issues.push(`routine type ${type} is declared by more than one step pack: ${packs.join(", ")}`);
   for (const [entry, packs] of Object.entries(cfg.agent.entries)) {
     for (const p of packs ?? []) if (stepNames.has(p)) issues.push(`agent.entries.${entry}: skill pack "${p}" is a step pack; only the pipeline engine runs it`);
+  }
+  for (const [name, r] of Object.entries(cfg.routes)) {
+    for (const p of r.packs ?? []) if (stepNames.has(p)) issues.push(`routes.${name}.packs: skill pack "${p}" is a step pack; only the pipeline engine runs it`);
   }
   const types = routineTypes(index);
   for (const [name, r] of Object.entries(cfg.routines)) {

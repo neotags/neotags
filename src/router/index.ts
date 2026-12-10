@@ -180,7 +180,8 @@ export class Router {
 
     const c = await this.contextOf(task);
     const routes = this.d.routes.filter((r) => r.available(c));
-    const fallback = routes.find((r) => r.defaultFor?.(c));
+    const offered = routes.filter((r) => r.offered?.(c) ?? true);
+    const fallback = offered.find((r) => r.defaultFor?.(c));
     // Its own span so routing accuracy and latency (JSON retry included) can be judged apart from the route.
     const picked = await inSpan("intent", { "neotags.intent.files": c.files, "neotags.intent.bound": c.boundTriage }, async (span) => {
       const note = (name: string, route: Route | undefined, via: "trigger" | "llm") => {
@@ -201,8 +202,8 @@ export class Router {
         }
       }
       if (!this.d.llm) return { noLlm: true as const };
-      const decision = await this.decide(task, c, routes, fallback, span);
-      const route = routes.find((r) => r.name === decision.route);
+      const decision = await this.decide(task, c, offered, fallback, span);
+      const route = offered.find((r) => r.name === decision.route);
       note(decision.route, route, "llm");
       return { route, clarification: decision.clarification };
     });

@@ -109,6 +109,34 @@ describe("routing in a triage channel's thread", () => {
     expect(s.sent[0]).toMatch(/not sure what you need/);
   });
 
+  it("doesn't offer the triage command to the LLM in a triaged thread; the command still works", async () => {
+    const s = setup({ messages: [alertRoot, triageReply()], llm: ['{"route":"triage"}'] });
+    await s.router.handle(s.task("is this alert real?"));
+    expect(s.system()).not.toMatch(/- triage:/);
+    expect(s.ran).toEqual([]);
+    await s.router.handle(s.task("triage again"));
+    expect(s.ran).toEqual(["triage again=true"]);
+  });
+
+  it("doesn't bind a thread whose only bot reply is a follow-up's", async () => {
+    const followUpOnly: SlackMessage = { ...triageReply(), metadata: { event_type: "neotags_triage", event_payload: { v: 1, firing: "f1", followup: true } } };
+    const s = setup({ messages: [alertRoot, followUpOnly], llm: ['{"route":"none"}'] });
+    await s.router.handle(s.task("why?"));
+    expect(s.system()).not.toMatch(/triage-followup/);
+  });
+
+  it("lets a failing triage hook fail the task, for the gateway to report and retry", async () => {
+    const s = setup({ messages: [alertRoot, triageReply()], llm: ['{"route":"triage-followup"}'] });
+    s.hooks.onFollowUp.mockRejectedValueOnce(new Error("redis down"));
+    await expect(s.router.handle(s.task("why?"))).rejects.toThrow(/redis down/);
+  });
+
+  it("takes `again` only from the triage command, not from a configured trigger's groups", async () => {
+    const s = setup({ messages: [alertRoot], routes: "routes:\n  triage:\n    triggers: ['look (into|at) this']\n" });
+    await s.router.handle(s.task("look into this"));
+    expect(s.ran).toEqual(["triage again=false"]);
+  });
+
   it("says so when the follow-up finds no triage", async () => {
     const s = setup({ messages: [alertRoot, triageReply()], llm: ['{"route":"triage-followup"}'] });
     s.hooks.onFollowUp.mockResolvedValueOnce(false);
@@ -167,6 +195,16 @@ describe("agent routes", () => {
     expect(s.submitted[0]!.mcp).toEqual({ only: [] });
   });
 
+  it("say when the run manager refuses the run", async () => {
+    const s = setup({ channel: "C9", routes: route, llm: ['{"route":"ops-check"}', '{"route":"ops-check"}'] });
+    vi.mocked(s.runs.submit)
+      .mockReturnValueOnce({ ok: false, code: "rate_limited", message: "limit", retryAfterSec: 90 })
+      .mockReturnValueOnce({ ok: false, code: "shutting_down", message: "bye" });
+    await s.router.handle(s.task("is checkout healthy?"));
+    await s.router.handle(s.task("is checkout healthy?"));
+    expect(s.sent).toEqual([expect.stringMatching(/limit of questions per hour; try again in about 2 min/), expect.stringMatching(/restarting/)]);
+  });
+
   it("explain themselves when agent runs aren't started", async () => {
     const s = setup({ channel: "C9", routes: route, runs: false, llm: ['{"route":"ops-check"}'] });
     await s.router.handle(s.task("is checkout healthy?"));
@@ -192,5 +230,6 @@ describe("routes config", () => {
     expect(load("routes:\n  kb-collect: { packs: [ops-check] }\n")).toThrow(/a built-in route takes only triggers/);
     expect(load("routes:\n  ops-check: { packs: [ops-check] }\n")).toThrow(/needs a description/);
     expect(load("routes:\n  Ops_Check: { description: d, packs: [ops-check] }\n")).toThrow(/lowercase letters, digits and dashes/);
+    expect(load("routes:\n  none: { description: d, packs: [ops-check] }\n")).toThrow(/none is reserved/);
   });
 });
