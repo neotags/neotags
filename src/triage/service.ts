@@ -450,11 +450,11 @@ export class TriageService {
     await this.start(e, server, run, firing);
   }
 
-  /** Where a thread with no platform link is triaged on request: triage.requestOrg, else the first platform's first org. */
+  /** Where a thread with no platform link is triaged on request: triage.requestOrg, else the first platform's only org. */
   private requestOrg(): { baseUrl: string; org: string } {
     const t = this.o.cfg.triage;
     if (t.requestOrg) return t.requestOrg;
-    // Config validation: triage.enabled needs a platform, and a platform an org.
+    // Config validation: triage.enabled needs a platform, and without requestOrg the first has exactly one org.
     const p = t.platforms[0]!;
     return { baseUrl: p.baseUrl, org: Object.keys(p.orgs)[0]! };
   }

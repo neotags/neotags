@@ -395,7 +395,8 @@ const fileSchema = z.object({
         )
         .default([]),
       // Where `@bot triage` queries a thread that doesn't start with an alert, when its first message links to no
-      // listed platform: a platform in `platforms` and one of its orgs. Default: the first platform's first org.
+      // listed platform: a platform in `platforms` and one of its orgs. Default: the first platform's org, when it has
+      // only one (a config's map order isn't kept through Helm, so "the first org" of several names none).
       requestOrg: z.object({ baseUrl: z.url().transform((u) => u.replace(/\/+$/, "")), org: z.string().regex(O2_ORG_ID, "an O2 org identifier") }).optional(),
       // Alerts posted without `o2_alert` metadata (an incoming webhook's, O2's http destinations' through one), read
       // from their text: no rule id, the onset is the first post's time, and posts of one title in `windowMin` are one
@@ -490,6 +491,9 @@ const fileSchema = z.object({
   const ro = t.requestOrg;
   if (ro && !t.platforms.some((p) => p.baseUrl === ro.baseUrl && Object.hasOwn(p.orgs, ro.org))) {
     ctx.addIssue({ code: "custom", path: ["triage", "requestOrg"], message: `org ${ro.org} of ${ro.baseUrl} is not in triage.platforms` });
+  }
+  if (t.enabled && !ro && t.platforms[0] && Object.keys(t.platforms[0].orgs).length > 1) {
+    ctx.addIssue({ code: "custom", path: ["triage", "requestOrg"], message: `the first platform (${t.platforms[0].baseUrl}) has several orgs: set triage.requestOrg` });
   }
   if (t.enabled) {
     if (!t.channels.length) ctx.addIssue({ code: "custom", path: ["triage", "channels"], message: "triage.enabled needs at least one channel" });
