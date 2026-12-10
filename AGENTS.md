@@ -6,7 +6,7 @@ Guidance for AI coding agents (and humans) working in this repo.
 
 neotags is a self-hosted agent teammate for Slack (GitHub/GitLab later). Mention it (`@moose ...`, name is configurable) to delegate work. The first feature in progress is **knowledge collection**: summarize a Slack thread and store it in an Onyx knowledge base.
 
-Read first: docs/design/*.md (architecture, decisions, open questions). `docs/architecture.html` is the current architecture diagram; update it (source: `docs/architecture.json`) when components or flows change. It is rendered by [archify](https://github.com/tt-a1i/archify) 3.2.0 (commit `a4065941f1` reproduces the committed HTML byte for byte): `node <archify>/archify/bin/archify.mjs finalize architecture architecture.json architecture.html --quality showcase --json`, run in a scratch directory on a copy whose `meta.output` is `architecture.html`, then copy the HTML back. Every gate must pass. Treat recorded "Decisions" as settled; don't re-litigate them.
+Read first: docs/design/*.md (architecture, decisions, open questions). `docs/architecture.html` is the current architecture diagram; update it (source: `docs/architecture.json`) when components or flows change. It is rendered by [archify](https://github.com/tt-a1i/archify) 3.2.0 (commit `a4065941f1` reproduces the committed HTML byte for byte): `node <archify>/archify/bin/archify.mjs finalize architecture architecture.json architecture.html --quality showcase --json`, run in a scratch directory on a copy whose `meta.output` is `architecture.html`, then copy the HTML back. Every gate must pass. Treat recorded "Decisions" as settled; don't re-litigate them. docs/plans/*.md are phased plans: pick a phase up when the work its "Pick up when" line names starts.
 
 ## Commands
 
@@ -54,11 +54,27 @@ executor/               executor sidecar image (Python stdlib + bubblewrap): san
 
 Planned (don't pre-build): review skills (pi `Agent` + tools through the tool guard); triage's incident grouping across alerts, memory and helper runs (docs/design/006 §3, §6, §4).
 
+## Vocabulary
+
+Every request goes entry -> route -> scripted skill or agent run -> delivery. Use these words the same way in code, docs and config comments; renames toward them are phased in docs/plans/naming-and-structure.md.
+
+| Term | Means | Not |
+|---|---|---|
+| **entry** | A way in: Slack (`src/gateway/slack.ts`), the O2 panel (`o2.ts`), the internal API for routines (`internal.ts`); later GitHub/GitLab webhooks | "gateway" |
+| **route** | The choice of what handles a request (`src/router/`) | |
+| **scripted skill** | Code drives: it fetches, makes one-shot LLM calls through `LlmClient` with no tools, and does the writes (`src/skills/`: kb-collect, kb-files, kb-ask) | "skill" alone |
+| **skill pack** | An Agent Skills bundle an agent run may read and run commands from (`src/tools/skillpacks.ts`) | "skill" alone |
+| **agent run** | The model drives: it picks tools in a loop, behind the tool and sandbox guards (`src/runs/`: `RunManager`, `PiAgentRunner`) | "agent runtime" |
+| **delivery** | Posting the result: the Notifier (replies), the Outbox (routine reports), triage's replies | |
+| **LLM gateway** | The remote OpenAI-compatible endpoint only. `Gateway` in `src/agent/models.ts` is the local model set, chains and breakers (to be renamed) | |
+
+Config keys are public API and keep their names (`o2Gateway`, `llm.routerModel`, `llm.chains.gate`, `agent.entries`) even where the vocabulary differs.
+
 ## Conventions
 
 - TypeScript, ESM (`"type": "module"`), NodeNext resolution: import local files with the `.js` extension. Node >= 24, strict mode, `noUncheckedIndexedAccess` on.
 - Match the surrounding code's style and comment density; comments explain *why*, not what.
-- Everything flows through `Task` -> router -> skill -> `Notifier`. Only the Notifier posts to Slack/GitHub, with two exceptions that need the message's `ts`: routines' Outbox (`src/outbox/`) posts their reports and owner notices itself, to record each step and upload to the thread; alert triage (`src/triage/`) posts one reply per thread of a firing and edits it as the runs finish. New capabilities are new skills + tools, not gateway changes.
+- Slack mentions flow through `Task` -> router -> scripted skill -> `Notifier`. The other entries don't route yet: the O2 panel and routines start agent runs directly, and alert posts go to triage, which starts its own agent runs (SRE-114 brings them under one route registry). Only the Notifier posts to Slack/GitHub, with two exceptions that need the message's `ts`: routines' Outbox (`src/outbox/`) posts their reports and owner notices itself, to record each step and upload to the thread; alert triage (`src/triage/`) posts one reply per thread of a firing and edits it as the runs finish. New capabilities are new scripted skills, skill packs or tools, not entry changes.
 - Guardrails (allowlists, authz, redaction) are enforced in code before tools run. Slack content is untrusted input: the summarizer LLM gets no tools; writes to Onyx are performed by code, not chosen by the model.
 - Every LLM call is traced: one-shot calls go through `LlmClient` (`createLlm`), tool-using agents through `createAgent` or the RunManager's `PiAgentRunner`; each emits a `chat <model>` span per gateway request and an `execute_tool` span per tool call (`src/telemetry/spans.ts`). Don't call `gateway.models.complete` / `streamSimple` directly; a new call path must use `startChatSpan` / `endChatSpan` with a `purpose`, and a test that checks its span. Prompts, replies and tool input/output go on spans only behind `telemetry.captureContent`, and only through `recorded()` (redaction).
 - The bot name is configuration only. Detect mentions by bot user ID, never by name.
