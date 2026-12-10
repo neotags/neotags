@@ -314,11 +314,11 @@ What step 1 implements, and where it differs from §2 to §7:
   person's report, another tool's post, a routine's notice) is triaged as the issue it reports: the runs get the
   first message and the replies before the request (`thread`, at most 6000 characters), are asked what drove the
   problem and not only what failed, and query the platform and org the first message links to, else
-  `triage.requestOrg` (default: the first platform's first org). It is one firing per thread, its onset the first
-  message's time; the record is `triage/<day>/request-<hash>/` and the footer says "not an alert, triaged on
-  request". A thread triaged already only gets an ephemeral pointer to that reply; `again` runs a new triage under
-  its own record key and posts a new reply. Requests that start nothing (the first message can't be read, another
-  platform's alert) are ephemeral too, and logged with why.
+  `triage.requestOrg` (default: the first platform's org; required when it has several). It is one firing per
+  thread, its onset the first message's time; the record is `triage/<day>/request-<hash>/` and the footer says "not
+  an alert, triaged on request". A thread triaged already only gets an ephemeral pointer to that reply; `again` runs
+  a new triage under its own record key and posts a new reply. Requests that start nothing (the first message can't
+  be read, another platform's alert) are ephemeral too, and logged with why.
 - **Follow-ups** (`TriageService.onFollowUp`, `src/triage/followup.ts`): any other non-empty `@bot …` in a thread
   of a triage channel, from a user the Slack allowlists admit, reads the thread (`conversations.replies` with
   `include_all_metadata`, every page, deduplicated and sorted: the first message, the messages with metadata and

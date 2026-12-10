@@ -1624,6 +1624,10 @@ describe("triage config", () => {
     expect(() => loadConfig(env, () => cfgYaml.replace(LIVE, BASE))).toThrow(/platform https:\/\/o2.example.com is listed twice/);
     expect(() => loadConfig(env, () => `${cfgYaml}  requestOrg: { baseUrl: ${LIVE}, org: other }\n`)).toThrow(/org other of https:\/\/o2-live.example.com is not in triage.platforms/);
     expect(loadConfig(env, () => `${cfgYaml}  requestOrg: { baseUrl: ${LIVE}/, org: default }\n`).triage.requestOrg).toEqual({ baseUrl: LIVE, org: "default" });
+    // Two orgs on the first platform: no default, whatever order the config's map arrives in.
+    const twoOrgs = cfgYaml.replace("{ default: o2 }", "{ default: o2, other: o2live }").replace(`    - { baseUrl: ${LIVE}, orgs: { default: o2live } }\n`, "");
+    expect(() => loadConfig(env, () => twoOrgs)).toThrow(/the first platform \(https:\/\/o2.example.com\) has several orgs: set triage.requestOrg/);
+    expect(loadConfig(env, () => `${twoOrgs}  requestOrg: { baseUrl: ${BASE}, org: other }\n`).triage.requestOrg).toEqual({ baseUrl: BASE, org: "other" });
     expect(() => loadConfig(env, () => cfgYaml.replace("{ default: o2live }", "{}"))).toThrow(/a platform needs at least one org/);
     expect(cfg.triage.platforms[0]!.baseUrl).toBe(BASE);
     expect(cfg.agent.wallClockSec.triage).toBe(600);
