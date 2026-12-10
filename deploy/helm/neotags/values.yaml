@@ -24,6 +24,9 @@ config:
     allowPrivateChannels: false   # true also records private-channel threads (see config example)
   skills:
     disabled: []                  # e.g. [kb-ask] to switch Q&A off; kb-collect, kb-files, kb-ask
+  routes: {}                      # agent routes and extra triggers; see README "Routing", e.g.
+  #   ops-check: { description: "Check a service's health in OpenObserve", packs: [ops-check], mcp: [o2-prod] }
+  #   kb-collect: { triggers: ["file (?:this|it)"] }
   onyx:
     baseUrl: https://onyx.example.com
     ingestionPath: /api/ingestion

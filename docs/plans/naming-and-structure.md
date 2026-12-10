@@ -1,6 +1,6 @@
 # Plan: naming and structure
 
-Status: phase 1 done, phases 2-5 planned. Each phase starts when the work named in its "Pick up when" line starts, and ships inside that
+Status: phases 1 and 2 done, phases 3-5 planned. Each phase starts when the work named in its "Pick up when" line starts, and ships inside that
 work's MR, never as a rename-only MR.
 
 ## Why
@@ -63,14 +63,16 @@ Pick up when: any time; it moves no code.
 
 Pick up when: the generic router work (SRE-114) starts. It rewrites `src/router/` and `src/skills/registry.ts` anyway.
 
-- [ ] Config: a `routes` registry; each route has `kind: scripted | agent`, a description for the LLM, optional fixed
-      `triggers` (commands, buttons, events) checked before the LLM, and for `agent` its `packs`.
-- [ ] Code: `Skill` -> `ScriptedSkill` (`src/skills/types.ts`); the router returns a route, not a skill.
-- [ ] Ordered code rules before the LLM step, so a rule can claim a message (a thread bound to a triage is a follow-up
-      unless another fixed trigger matches). Move triage's mention gate (`TriageHooks.onCommand` / `onFollowUp`) into
-      the registry as the `triage` and `triage-followup` routes.
-- [ ] Remove the "every mention in a triaged thread is a follow-up" gap from README and docs/design/006 §11.
-- [ ] Router prompt and intent span use "route" and the route's kind.
+- [x] Config: a `routes` registry. Built-in routes (scripted skills, `triage`, `triage-followup`) take only extra
+      `triggers`; a new name is an agent route with `description`, `packs` and `mcp` (none by default). The kind
+      (`scripted`, `triage`, `agent`) is the code's, not a config field.
+- [x] Code: `Skill` -> `ScriptedSkill` (`src/skills/types.ts`); the router returns a route, not a skill.
+- [x] Code rules before the LLM step: an empty mention gets help, and fixed triggers claim a message. A thread bound
+      to a triage is not a code rule after all: the LLM sees the binding and `triage-followup` is its default for
+      questions there, so "save this to the KB" still reaches kb-collect. Triage's mention gate
+      (`TriageHooks.onCommand` / `onFollowUp`) moved into the registry as the `triage` and `triage-followup` routes.
+- [x] Remove the "every mention in a triaged thread is a follow-up" gap from README and docs/design/006 §11.
+- [x] Router prompt and intent span use "route" and the route's kind.
 
 ## Phase 3: entries
 
