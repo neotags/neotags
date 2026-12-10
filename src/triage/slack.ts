@@ -6,13 +6,13 @@ import type { TriageSlack } from "./service.js";
 export interface TriageWebApi {
   chat: {
     postMessage(a: { channel: string; thread_ts: string; text: string; blocks: unknown[]; metadata: unknown; unfurl_links: false }): Promise<{ ts?: string }>;
-    update(a: { channel: string; ts: string; text: string; blocks: unknown[] }): Promise<unknown>;
+    update(a: { channel: string; ts: string; text: string; blocks: unknown[]; metadata?: unknown }): Promise<unknown>;
     postEphemeral(a: { channel: string; user: string; thread_ts: string; text: string }): Promise<unknown>;
     getPermalink(a: { channel: string; message_ts: string }): Promise<{ permalink?: string }>;
   };
   conversations: {
     history(a: { channel: string; latest: string; oldest: string; inclusive: true; limit: 1; include_all_metadata: true }): Promise<{ messages?: SlackMessageLike[] }>;
-    replies(a: { channel: string; ts: string; limit: number }): Promise<{ messages?: SlackMessageLike[] }>;
+    replies(a: { channel: string; ts: string; limit: number; cursor?: string; include_all_metadata?: true }): Promise<{ messages?: SlackMessageLike[]; response_metadata?: { next_cursor?: string } }>;
   };
 }
 
@@ -22,7 +22,7 @@ interface TextObj {
 /** A message as the Web API returns it: what triage reads of it. */
 export interface SlackMessageLike {
   ts?: string;
-  /** The person who posted it (absent on a bot's post). */
+  /** Who posted it: a person, or for an app's post with its bot token, the bot's user (with `bot_id`). */
   user?: string;
   bot_id?: string;
   subtype?: string;
@@ -46,6 +46,15 @@ export function messageText(m: SlackMessageLike): string {
   if (!parts.length && m.text) parts.push(m.text);
   return parts.join("\n");
 }
+
+/**
+ * A thread is read whole, but only the latest LATEST_MESSAGES are kept, with the first message and every message that
+ * carries metadata (the alert post, the bot's triage replies): a follow-up needs its triage and the turns right before
+ * it, however long the thread. Slack doesn't document the order of the pages, and repeats the first message on each,
+ * so the messages are deduplicated and sorted by ts before the latest are picked. MAX_PAGES bounds a runaway thread.
+ */
+const LATEST_MESSAGES = 200;
+const MAX_PAGES = 50;
 
 /** Slack takes about one message per second per channel (chat.postMessage; short bursts aside). */
 export const CHANNEL_GAP_MS = 1000;
@@ -73,8 +82,8 @@ export function triageSlack(api: TriageWebApi, gapMs = CHANNEL_GAP_MS): TriageSl
       if (!r.ts) throw new Error("chat.postMessage returned no ts");
       return r.ts;
     },
-    async update(channel: string, ts: string, m: Rendered) {
-      await api.chat.update({ channel, ts, text: m.text, blocks: m.blocks });
+    async update(channel: string, ts: string, m: Rendered, metadata?: { event_type: string; event_payload: Record<string, unknown> }) {
+      await api.chat.update({ channel, ts, text: m.text, blocks: m.blocks, ...(metadata && { metadata }) });
     },
     async permalink(channel: string, ts: string) {
       return (await api.chat.getPermalink({ channel, message_ts: ts })).permalink;
@@ -87,6 +96,20 @@ export function triageSlack(api: TriageWebApi, gapMs = CHANNEL_GAP_MS): TriageSl
       // The first page: the oldest replies, which is where the report and its context are.
       const r = await api.conversations.replies({ channel, ts: threadTs, limit: 50 });
       return (r.messages ?? []).filter((m) => m.ts !== threadTs);
+    },
+    async thread(channel: string, ts: string) {
+      const byTs = new Map<string, SlackMessageLike>();
+      let cursor: string | undefined;
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const r = await api.conversations.replies({ channel, ts, limit: 200, include_all_metadata: true, ...(cursor && { cursor }) });
+        for (const m of r.messages ?? []) if (m.ts) byTs.set(m.ts, m);
+        cursor = r.response_metadata?.next_cursor || undefined;
+        if (!cursor) break;
+      }
+      const all = [...byTs.values()].sort((a, b) => Number(a.ts) - Number(b.ts));
+      const rest = all.filter((m) => m.ts !== ts && !m.metadata?.event_type);
+      const latest = new Set(rest.slice(-LATEST_MESSAGES));
+      return all.filter((m) => m.ts === ts || m.metadata?.event_type || latest.has(m));
     },
     async notice(channel: string, threadTs: string, user: string, text: string) {
       await api.chat.postEphemeral({ channel, user, thread_ts: threadTs, text });

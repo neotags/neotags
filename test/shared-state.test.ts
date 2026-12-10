@@ -210,7 +210,7 @@ describe.runIf(url)("shared state on Redis", () => {
     expect(await raw.get(`${b}:session:s1`)).toBe("r2");
   });
 
-  it("lets one Pod triage a firing and one post each thread's reply; every Pod sees the threads and the snapshot", async () => {
+  it("lets one Pod triage a firing and one post each thread's reply; every Pod sees the threads, the snapshot and the memory", async () => {
     const b = bot();
     const pod1 = new RedisTriageRegistry(await client(b), quiet);
     const pod2 = new RedisTriageRegistry(await client(b), quiet);
@@ -231,9 +231,16 @@ describe.runIf(url)("shared state on Redis", () => {
     await pod1.publish("f1", { seq: 2, rendered: { text: "t", blocks: [] } });
     expect(await pod2.snapshot("f1")).toEqual({ seq: 2, rendered: { text: "t", blocks: [] } });
     expect(await pod2.snapshot("f2")).toBeUndefined();
+    // A follow-up on any Pod finds what the triage left for it.
+    const alert = { identity: "o2" as const, channel: "C1", ts: "1.1", org: "default", alertId: "a", alertName: "A", groupKey: "", groupLabels: {}, firingStartedAt: 1, status: "firing" as const, priority: null, refireCount: 0, baseUrl: "https://o2.example.com", edited: false };
+    const memory = { v: 1 as const, record: "triage/2026-12-06/a-0123456789abcdef", alert, evidence: [{ id: "E1", server: "o2", tool: "SearchSQL", args: {} }] };
+    await pod1.remember("f1", memory);
+    expect(await pod2.memory("f1")).toEqual(memory);
+    expect(await pod2.memory("f2")).toBeUndefined();
     const raw = new Redis(url!);
     clients.push(raw);
     expect(await raw.pttl(`${b}:triage:replies:f1`)).toBeGreaterThan(23 * 3600_000);
+    expect(await raw.pttl(`${b}:triage:memory:f1`)).toBeGreaterThan(23 * 3600_000);
   });
 
   it("shares exact marks and a text alert's first post across Pods, and opens a new window after it", async () => {

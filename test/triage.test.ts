@@ -7,14 +7,15 @@ import { loadConfig } from "../src/config/index.js";
 import { MemoryTriageRegistry } from "../src/triage/registry.js";
 import type { RunHandle, SubmitResult } from "../src/runs/manager.js";
 import type { RunInput, RunObserver, RunResult } from "../src/runs/types.js";
-import { alertEventIssue, parseAlertEvent, type AlertEvent } from "../src/triage/event.js";
+import { alertEventIssue, firingKey, parseAlertEvent, type AlertEvent } from "../src/triage/event.js";
+import { withFollowUp, type FollowUp } from "../src/triage/followup.js";
 import { Ledger, logsLink } from "../src/triage/ledger.js";
 import { evidenceUrl, metricsLink, o2Shortener } from "../src/triage/links.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, SHOWN_ACTIONS, SHOWN_CHARS, SHOWN_EVIDENCE, type TriageOutput } from "../src/triage/output.js";
 import { outputValidator } from "../src/runs/output.js";
-import { citedIds, groupsLine, renderTriage, type Rendered } from "../src/triage/render.js";
+import { citedIds, groupsLine, renderFollowUp, renderPending, renderTriage, type Rendered } from "../src/triage/render.js";
 import { recordKey, TRIAGE_COMMAND, TriageService, type TriageCommand, type TriageSlack } from "../src/triage/service.js";
-import { messageText, triageSlack, type SlackMessageLike } from "../src/triage/slack.js";
+import { messageText, triageSlack, type SlackMessageLike, type TriageWebApi } from "../src/triage/slack.js";
 import { cleanTitle, parseAlertMessage } from "../src/triage/text.js";
 import { startTelemetry } from "../src/telemetry/index.js";
 
@@ -105,6 +106,17 @@ describe("Ledger", () => {
     expect(url.origin + url.pathname).toBe(`${BASE}/web/logs`);
     expect(Object.fromEntries(url.searchParams)).toMatchObject({ org_identifier: "default", stream: "k8s_events", stream_type: "logs", sql_mode: "true", from: "1", to: "2" });
     expect(Buffer.from(url.searchParams.get("query")!, "base64").toString("utf8")).toBe(sql);
+  });
+
+  it("numbers a follow-up's queries after the triage's evidence, which stays citable and keeps its alert links", () => {
+    const evidence = [
+      { id: "E1", server: "o2", tool: "SearchSQL", args: {} },
+      { id: "E7", server: "o2", org: "default", tool: "GetAlert", args: {}, alertId: "3N2RK" },
+    ];
+    const l = new Ledger(() => "default", { evidence, folders: { "3N2RK": "753" } });
+    expect(l.annotate({ id: "a", name: "o2__SearchSQL", args: sqlArgs("SELECT 1"), isError: false })).toBe("Evidence E8: cite this result as [E8].");
+    // The folder came from the triage's ListAlerts: the follow-up never ran one, yet the alert still links to its page.
+    expect(evidenceUrl(l.get("E7")!, BASE, l)).toBe(`${BASE}/web/alerts/detail/3N2RK?folder=753&org_identifier=default`);
   });
 });
 
@@ -228,6 +240,35 @@ describe("renderTriage", () => {
     const lines = (renderTriage({ out: many, refs: long, lang: "en", phase: FULL_AT }).blocks[4] as { text: { text: string } }).text.text;
     expect(lines).toBe(`*Problem:* p [1][2][3][4][5][6][7][8]\n*Cause:* c [1][2][3][4][5][6][7][8]\n*Impact:* i [1][2][3][4][5][6][7][8]`);
   });
+
+  it("renders a follow-up's Markdown as mrkdwn, escaped, with its citations as numbered links", () => {
+    const r = renderFollowUp({ answer: "## Why\n**Real**: <!channel> see [E1], not [E4]\n- one [E3]", refs, labels: new Map([["E1", "OOM events"]]), lang: "en", footer: { queries: 2, seconds: 30 } });
+    const [body, references, footer] = r.blocks as { text?: { text: string }; elements?: { text: string }[] }[];
+    expect(body!.text!.text).toBe("*Why*\n*Real*: &lt;!channel&gt; see <https://o2.example.com/web/short/abc?org_identifier=default|[1]>, not \n• one [2]");
+    expect(references!.elements!.map((e) => e.text)).toEqual(["*References*", "<https://o2.example.com/web/short/abc?org_identifier=default|[1] OOM events>", "[2] GetAlert"]);
+    expect(footer!.elements![0]!.text).toBe("2 queries · 30 s");
+    expect(r.text).toBe("## Why Real: &lt;!channel&gt; see , not - one");
+  });
+
+  it("makes a heading one bold line, whatever bold it had inside", () => {
+    const text = (answer: string) => {
+      const [body] = renderFollowUp({ answer, refs, labels: new Map(), lang: "en", footer: { queries: 0, seconds: 1 } }).blocks as { text: { text: string } }[];
+      return body!.text.text;
+    };
+    expect(text("## **Why**\nbecause")).toBe("*Why*\nbecause");
+    expect(text("## **Why** it matters")).toBe("*Why it matters*");
+    expect(text("### Why *now*")).toBe("*Why now*");
+  });
+
+  it("merges two follow-ups that started from the same memory, renumbering the later one's ids", () => {
+    const e = (id: string, tool: string) => ({ id, server: "o2", tool, args: {} });
+    const start = { v: 1 as const, record: recordKey(alert), alert, evidence: [e("E1", "SearchSQL")] };
+    // Both numbered their one query E2; the first merged already.
+    const afterFirst = withFollowUp(start, [e("E2", "GetAlert")], {});
+    const afterSecond = withFollowUp(afterFirst, [e("E2", "PrometheusRangeQuery")], { a: "f" });
+    expect(afterSecond.evidence.map((x) => `${x.id} ${x.tool}`)).toEqual(["E1 SearchSQL", "E2 GetAlert", "E3 PrometheusRangeQuery"]);
+    expect(afterSecond.folders).toEqual({ a: "f" });
+  });
 });
 
 describe("evidence links", () => {
@@ -308,6 +349,41 @@ describe("messageText", () => {
   });
 });
 
+describe("triageSlack thread", () => {
+  // A thread past one page of replies: its triage reply sits deep in it, the question at its end.
+  it("keeps the first message, the bot's metadata replies and the latest messages, however long the thread", async () => {
+    const all: SlackMessageLike[] = Array.from({ length: 1200 }, (_, i) => ({ ts: `1796549775.${String(i).padStart(6, "0")}`, user: "U5", text: `m${i}` }));
+    all[500] = { ...all[500]!, user: BOT, metadata: { event_type: "neotags_triage", event_payload: { v: 1, firing: "f" } } };
+    const replies = async (a: { cursor?: string }) => {
+      const from = Number(a.cursor ?? 0);
+      return { messages: all.slice(from, from + 200), ...(from + 200 < all.length && { response_metadata: { next_cursor: String(from + 200) } }) };
+    };
+    const api = { conversations: { replies } } as unknown as TriageWebApi;
+    const got = await triageSlack(api).thread("C1", all[0]!.ts!);
+    expect(got[0]).toBe(all[0]);
+    expect(got.map((m) => m.text)).toContain("m500");
+    expect(got.at(-1)).toBe(all[1199]);
+    expect(got).toHaveLength(1 + 1 + 200);
+  });
+
+  // Slack doesn't document the page order of conversations.replies, and repeats the parent on every page.
+  it("keeps the latest messages whatever order the pages come in, and the parent once", async () => {
+    const parent: SlackMessageLike = { ts: "1796549775.000000", text: "alert" };
+    const replies = Array.from({ length: 600 }, (_, i): SlackMessageLike => ({ ts: `1796549776.${String(i).padStart(6, "0")}`, user: "U5", text: `m${i}` }));
+    // Newest page first: 400-599, then 200-399, then 0-199, each with the parent.
+    const pages = [2, 1, 0].map((p) => [parent, ...replies.slice(p * 200, p * 200 + 200)]);
+    const api = { conversations: { replies: async (a: { cursor?: string }) => {
+      const i = Number(a.cursor ?? 0);
+      return { messages: pages[i], ...(i + 1 < pages.length && { response_metadata: { next_cursor: String(i + 1) } }) };
+    } } } as unknown as TriageWebApi;
+    const got = await triageSlack(api).thread("C1", parent.ts!);
+    expect(got.filter((m) => m === parent)).toHaveLength(1);
+    expect(got).toHaveLength(1 + 200);
+    expect(got[1]!.text).toBe("m400");
+    expect(got.at(-1)!.text).toBe("m599");
+  });
+});
+
 // ------------------------------------------------------------------------------------------- TriageService --
 
 const LIVE = "https://o2-live.example.com";
@@ -334,7 +410,7 @@ const cfg = loadConfig(env, () => cfgYaml);
  * A RunManager whose runs make the given calls and return the given outputs, in submit order. A plan's `during` runs
  * while its run is under way, and the run's result waits for it (a firing joining a burst mid-run).
  */
-function fakeRuns(plans: ({ output?: TriageOutput; state?: RunResult["state"]; reason?: string; during?: () => Promise<void> } | "refuse")[]) {
+function fakeRuns(plans: ({ output?: TriageOutput; answer?: string; state?: RunResult["state"]; reason?: string; during?: () => Promise<void> } | "refuse")[]) {
   const inputs: RunInput[] = [];
   return {
     inputs,
@@ -351,7 +427,7 @@ function fakeRuns(plans: ({ output?: TriageOutput; state?: RunResult["state"]; r
         id,
         sessionId: input.sessionId,
         state: plan.state ?? "done",
-        answer: "",
+        answer: plan.answer ?? "",
         ...(plan.output && { output: plan.output }),
         ...(plan.reason && { reason: plan.reason }),
         steps: 1,
@@ -365,20 +441,38 @@ function fakeRuns(plans: ({ output?: TriageOutput; state?: RunResult["state"]; r
   };
 }
 
-/** Slack as triage sees it; `posts` are the messages `message()` returns, `threads` the replies, by `<channel>/<ts>`. */
-function fakeSlack(posts: Record<string, SlackMessageLike> = {}, threads: Record<string, SlackMessageLike[]> = {}) {
+/**
+ * Slack as triage sees it; `posts` are the messages `message()` returns, `threads` what `replies()` returns, by
+ * `<channel>/<ts>`. `thread()` is a thread's first message, the bot's replies (as `BOT`, with their metadata, as last
+ * updated) and what people `said` in it. With `afterSaid`, a reply is timed just after the latest thing said, as in a
+ * conversation; else from a fixed clock.
+ */
+function fakeSlack(posts: Record<string, SlackMessageLike> = {}, threads: Record<string, SlackMessageLike[]> = {}, o: { afterSaid?: boolean } = {}) {
   const calls: { op: string; channel: string; ts: string; m?: Rendered; metadata?: unknown; text?: string; user?: string }[] = [];
-  let replies = 0;
+  const said: (SlackMessageLike & { channel: string })[] = [];
+  const replies: (SlackMessageLike & { channel: string })[] = [];
+  const first = (channel: string, ts: string) => posts[`${channel}/${ts}`] ?? { text: "*[obs]_CollectorRestarted* is firing\nImpact: ..." };
   const slack: TriageSlack = {
     async reply(channel, threadTs, m, metadata) {
       calls.push({ op: "reply", channel, ts: threadTs, m, metadata });
-      return `1796549800.${String(100 + replies++).padStart(6, "0")}`;
+      const ts =
+        o.afterSaid && said.length
+          ? (Math.max(...said.map((m) => Number(m.ts)), ...replies.map((m) => Number(m.ts))) + 0.000001).toFixed(6)
+          : `1796549800.${String(100 + replies.length).padStart(6, "0")}`;
+      replies.push({ channel, ts, thread_ts: threadTs, user: BOT, bot_id: "BMOOSE1", text: m.text, blocks: m.blocks as SlackMessageLike["blocks"], metadata });
+      return ts;
     },
-    async update(channel, ts, m) {
-      calls.push({ op: "update", channel, ts, m });
+    async update(channel, ts, m, metadata) {
+      calls.push({ op: "update", channel, ts, m, ...(metadata && { metadata }) });
+      const r = replies.find((x) => x.channel === channel && x.ts === ts);
+      if (r) Object.assign(r, { text: m.text, blocks: m.blocks, ...(metadata && { metadata }) });
     },
     async message(channel, ts) {
-      return posts[`${channel}/${ts}`] ?? { text: "*[obs]_CollectorRestarted* is firing\nImpact: ..." };
+      return first(channel, ts);
+    },
+    async thread(channel, ts) {
+      const rest = [...replies, ...said].filter((m) => m.channel === channel && m.thread_ts === ts).sort((a, b) => Number(a.ts) - Number(b.ts));
+      return [{ ts, ...first(channel, ts) }, ...rest];
     },
     async replies(channel, threadTs) {
       return threads[`${channel}/${threadTs}`] ?? [];
@@ -390,8 +484,10 @@ function fakeSlack(posts: Record<string, SlackMessageLike> = {}, threads: Record
       calls.push({ op: "notice", channel, ts: threadTs, user, text });
     },
   };
-  return { slack, calls };
+  return { slack, calls, said };
 }
+
+const BOT = "UBOT1";
 
 const log = pino({ level: "silent" });
 
@@ -861,6 +957,36 @@ describe("alert bursts", () => {
     expect(calls.find((c) => c.op === "reply" && c.ts === posts[20]!.ts)!.m!.text).toContain("triaged with 20 other groups");
   });
 
+  it("answers a follow-up in a member's thread with the leader's triage, about the member's own group", async () => {
+    // The leader's firing started the day before the members'. The third joins while the first look runs, after the
+    // leader gathered: its short reply names the leader's record from the leader's firing key alone (leaderTriage).
+    const posts = storm(3).map((e, i) => ({ ...e, firingStartedAt: i === 0 ? e.firingStartedAt - 12 * 3600e6 : e.firingStartedAt + i * 30e6 }));
+    let t!: TriageService;
+    const runs = fakeRuns([{ output: out(), during: () => t.onAlert(posts[2]!) }, { output: out({ verdict: "real", revision: "revised" }) }, { answer: "It is real [E1]." }]);
+    // Each post carries its o2_alert metadata, as Slack returns the thread's first message.
+    const meta = (e: AlertEvent): SlackMessageLike => ({ ts: e.ts, metadata: { event_type: "o2_alert", event_payload: payload({ group_key: e.groupKey, group_labels: e.groupLabels, firing_started_at: e.firingStartedAt }) } });
+    const { slack, calls } = fakeSlack(Object.fromEntries(posts.map((e) => [`C1/${e.ts}`, meta(e)])));
+    t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    for (const e of posts.slice(0, 2)) await t.onAlert(e);
+    await settle(t);
+
+    const leader = { triage: firingKey(posts[0]!), record: recordKey(posts[0]!) };
+    expect(leader.record).toMatch(/^triage\/2026-12-05\//);
+    const memberReply = calls.find((c) => c.op === "reply" && c.ts === posts[2]!.ts)!;
+    expect(memberReply.metadata).toEqual({ event_type: "neotags_triage", event_payload: { v: 1, firing: firingKey(posts[2]!), ...leader } });
+
+    expect(await t.onFollowUp({ channel: "C1", threadTs: posts[2]!.ts, ts: "1796549950.000001", user: "U7", text: "why real?", botUserId: BOT })).toBe(true);
+    await settle(t);
+    const f = runs.inputs[2]!;
+    expect(f).toMatchObject({ phase: "followup", sessionId: runs.inputs[0]!.sessionId });
+    expect(f.context).toMatchObject({
+      alert: { group_labels: { pod: "p1" } },
+      thread_alert: { group_labels: { pod: "p3" } },
+      triage: { shown: "full", answer: { verdict: "real" }, groups: [{ cluster: "c1", pod: "p1" }, { cluster: "c1", pod: "p2" }, { cluster: "c1", pod: "p3" }] },
+    });
+    expect(blockText(calls.at(-1)!.m!)).toContain("It is real");
+  });
+
   it("triages different alerts posted within seconds of each other on their own", async () => {
     const runs = fakeRuns([]);
     const { slack, calls } = fakeSlack();
@@ -1103,6 +1229,8 @@ describe("alert bursts", () => {
         expect(memberRuns.inputs[0]!.context!.groups).toBeUndefined();
         expect(lines.some(([m]) => m === "triage: burst never gathered; triaging the firing alone")).toBe(true);
         expect(blockText(calls.filter((c) => c.op === "update").at(-1)!.m!)).toContain("*Real alert*");
+        // The member's reply first named the leader's triage; each update names what it shows now: its own.
+        expect(calls.filter((c) => c.op === "update").at(-1)!.metadata).toEqual({ event_type: "neotags_triage", event_payload: { v: 1, firing: firingKey(member!), record: recordKey(member!) } });
 
         // The leader was only slow: it gathers now, but the member's own triage stays in the member's thread.
         release();
@@ -1281,6 +1409,176 @@ describe("triage command", () => {
     for (const s of ["triage", " Triage this", "triage again", "triage it again."]) expect(TRIAGE_COMMAND.test(s), s).toBe(true);
     expect(TRIAGE_COMMAND.exec("triage this again")?.[1]).toBeTruthy();
     for (const s of ["triage this alert and explain the cause", "why did this fire? triage", "triaged?"]) expect(TRIAGE_COMMAND.test(s), s).toBe(false);
+  });
+});
+
+describe("follow-ups", () => {
+  const at = new Date("2026-12-06T09:37:00Z");
+  const zhCfg = loadConfig(env, () => `${cfgYaml}  channelLanguages: { C1: zh }\n`);
+  const asked = (text: string, ts = "1796549950.000001"): FollowUp => ({ channel: "C1", threadTs: alert.ts, ts, user: "U7", text, botUserId: BOT });
+  const triageRuns = (...more: Parameters<typeof fakeRuns>[0]) => fakeRuns([{ output: out() }, { output: out({ revision: "kept", detail: "the OOM events match the restarts" }) }, ...more]);
+
+  it("answers in a triaged thread with the triage's answer, evidence and the thread so far, in the channel's language", async () => {
+    const runs = triageRuns({ answer: "**不是误报**：重启与 OOM 同时发生 [E1]，过去 24 小时又有 2 次 [E2]。" });
+    const { slack, calls, said } = fakeSlack();
+    const t = new TriageService({ cfg: zhCfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    await t.onAlert(alert);
+    await settle(t);
+    said.push({ channel: "C1", thread_ts: alert.ts, ts: "1796549900.000001", user: "U5", text: "looks like yesterday's" });
+    said.push({ channel: "C1", thread_ts: alert.ts, ts: "1796549950.000001", user: "U7", text: `<@${BOT}> why do you think it's a false positive?` });
+    expect(await t.onFollowUp(asked("why do you think it's a false positive?"))).toBe(true);
+    await settle(t);
+
+    const f = runs.inputs[2]!;
+    expect(f).toMatchObject({ source: "triage", phase: "followup", sessionId: runs.inputs[0]!.sessionId, user: "U7", question: "why do you think it's a false positive?", mcp: { only: ["o2"] } });
+    expect(f.outputSchema).toBeUndefined();
+    expect(f.context).toMatchObject({
+      alert: { name: alert.alertName, onset: "2026-12-06T09:36:14.980Z" },
+      message: expect.stringContaining("is firing"),
+      triage: { shown: "full", answer: { verdict: "duplicate", detail: "the OOM events match the restarts" }, evidence: [{ id: "E1", tool: "SearchSQL", stream: "triggers", sql: 'SELECT * FROM "triggers" LIMIT 10', output: "10 rows" }] },
+    });
+    // The triage's reply is its memory and the question is the question: only the rest of the thread is history.
+    expect(f.history).toEqual([{ role: "user", content: "@U5: looks like yesterday's" }]);
+    expect(f.notes!.join("\n")).toContain("Answer in Simplified Chinese");
+
+    const replies = calls.filter((c) => c.op === "reply");
+    expect(replies.map((c) => c.metadata)).toEqual([
+      { event_type: "neotags_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert) } },
+      { event_type: "neotags_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert), followup: true } },
+    ]);
+    const last = calls.at(-1)!;
+    expect(last).toMatchObject({ op: "update", ts: "1796549800.000101" });
+    const [body, references, footer] = last.m!.blocks as { text?: { text: string }; elements?: { text: string }[] }[];
+    expect(body!.text!.text).toMatch(/^\*不是误报\*：重启与 OOM 同时发生 <https:\/\/o2\.example\.com\/web\/logs\?[^|]+\|\[1\]>，过去 24 小时又有 2 次 <[^|]+\|\[2\]>。$/);
+    // The triage's evidence keeps its label; the follow-up's own query is named by what ran.
+    expect(references!.elements!.map((e) => e.text.replace(/^<[^|]+\|/, "").replace(/>$/, ""))).toEqual(["*参考*", "[1] SystemOOM events", "[2] SQL · triggers"]);
+    expect(footer!.elements![0]!.text).toBe("1 次查询 · 42 秒");
+  });
+
+  it("after a restart, answers from the run record in the store, and says so when there is none", async () => {
+    const store = new MemoryArtifactStore();
+    const { slack, calls } = fakeSlack();
+    const before = new TriageService({ cfg, runs: fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]), slack, registry: new MemoryTriageRegistry(), store, log, now: () => at });
+    await before.onAlert(alert);
+    await settle(before);
+
+    const runs = fakeRuns([{ answer: "It is real: [E1]." }]);
+    const after = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), store, log, now: () => at });
+    expect(await after.onFollowUp(asked("check the last 24 h too"))).toBe(true);
+    await settle(after);
+    expect(runs.inputs[0]!.context).toMatchObject({ triage: { shown: "full", answer: { verdict: "real" }, evidence: [{ id: "E1", output: "10 rows" }] } });
+    expect(runs.inputs[0]!.notes!.join("\n")).toContain("Answer in English");
+    expect(blockText(calls.at(-1)!.m!)).toContain("It is real");
+
+    const lost = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    expect(await lost.onFollowUp(asked("and now?", "1796549990.000001"))).toBe(true);
+    await settle(lost);
+    expect(runs.inputs).toHaveLength(1);
+    expect(calls.at(-1)).toMatchObject({ op: "notice", user: "U7", text: expect.stringContaining("can't find this triage's record") });
+  });
+
+  it("says so in the thread when the follow-up run gives no answer, and why", async () => {
+    const runs = triageRuns({ state: "failed", reason: "model unavailable" }, { answer: "  " });
+    const { slack, calls } = fakeSlack();
+    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    await t.onAlert(alert);
+    await settle(t);
+    await t.onFollowUp(asked("why?"));
+    await settle(t);
+    expect(calls.at(-1)).toMatchObject({ op: "update", ts: "1796549800.000101" });
+    expect(blockText(calls.at(-1)!.m!)).toContain("I couldn't answer that (model unavailable)");
+    // A run that finished without text did start: it says the model gave no answer.
+    await t.onFollowUp(asked("and now?", "1796549990.000001"));
+    await settle(t);
+    expect(blockText(calls.at(-1)!.m!)).toContain("I couldn't answer that (the model gave no answer)");
+  });
+
+  it("leaves an empty mention, a thread without a triage and other apps' metadata to the router", async () => {
+    const runs = fakeRuns([]);
+    const { slack, said } = fakeSlack();
+    const registry = new MemoryTriageRegistry();
+    const t = new TriageService({ cfg, runs, slack, registry, log, now: () => at });
+    expect(await t.onFollowUp(asked("what is this?"))).toBe(false);
+    expect(await t.onFollowUp({ ...asked("what is this?"), channel: "C9" })).toBe(false);
+    // Another app's message with our metadata names a record of its choosing: it isn't a triage reply.
+    await registry.remember(firingKey(alert), { v: 1, record: recordKey(alert), alert, evidence: [] });
+    said.push({ channel: "C1", thread_ts: alert.ts, ts: "1796549800.000500", user: "UOTHER", metadata: { event_type: "neotags_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert) } } });
+    expect(await t.onFollowUp(asked("what is this?"))).toBe(false);
+    // A bare mention in a triaged thread gets the router's help, not a model run with no question.
+    await slack.reply("C1", alert.ts, renderPending("en"), { event_type: "neotags_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert) } });
+    expect(await t.onFollowUp(asked("  "))).toBe(false);
+    expect(await t.onFollowUp(asked("what is this?"))).toBe(true);
+    await settle(t);
+    expect(runs.inputs).toHaveLength(1);
+  });
+
+  it("says so while the triage is under way, in the channel's language, and how to run a new one", async () => {
+    const zhCfg = loadConfig(env, () => `${cfgYaml}  channelLanguages: { C1: zh }\n`);
+    for (const [c, text] of [[cfg, "`triage again` runs a new triage"], [zhCfg, "这条告警还在分析中"]] as const) {
+      const runs = fakeRuns([]);
+      const { slack, calls } = fakeSlack();
+      const registry = new MemoryTriageRegistry();
+      const t = new TriageService({ cfg: c, runs, slack, registry, log, now: () => at });
+      const firing = firingKey(alert);
+      await registry.publish(firing, { seq: 1, rendered: renderPending("en"), shows: { firing, record: recordKey(alert) } });
+      await slack.reply("C1", alert.ts, renderPending("en"), { event_type: "neotags_triage", event_payload: { v: 1, firing, record: recordKey(alert) } });
+      expect(await t.onFollowUp(asked("what is this?"))).toBe(true);
+      await settle(t);
+      expect(runs.inputs).toHaveLength(0);
+      expect(calls.at(-1)).toMatchObject({ op: "notice", user: "U7", text: expect.stringContaining(text) });
+    }
+  });
+
+  it("follows the thread's latest triage, after `triage again`", async () => {
+    const runs = fakeRuns([{ answer: "ok" }]);
+    const { slack } = fakeSlack();
+    const registry = new MemoryTriageRegistry();
+    const t = new TriageService({ cfg, runs, slack, registry, log, now: () => at });
+    const again = `${firingKey(alert)}#again:1796549900.000001`;
+    for (const firing of [firingKey(alert), again]) {
+      await registry.remember(firing, { v: 1, record: recordKey(alert, firing), alert, evidence: [] });
+      await slack.reply("C1", alert.ts, renderPending("en"), { event_type: "neotags_triage", event_payload: { v: 1, firing, record: recordKey(alert, firing) } });
+    }
+    expect(await t.onFollowUp(asked("and now?"))).toBe(true);
+    await settle(t);
+    expect(runs.inputs[0]!.sessionId).toBe(`triage:${recordKey(alert, again).slice("triage/".length)}`);
+  });
+
+  it("says why a follow-up the run manager refused didn't start", async () => {
+    const runs = triageRuns("refuse");
+    const { slack, calls } = fakeSlack();
+    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    await t.onAlert(alert);
+    await settle(t);
+    await t.onFollowUp(asked("why?"));
+    await settle(t);
+    expect(blockText(calls.at(-1)!.m!)).toContain("I couldn't answer that (draining)");
+  });
+
+  it("carries a follow-up's queries into the next one, and its answer into the next one's history; not a failed one", async () => {
+    const runs = triageRuns({ answer: "First answer [E2]." }, { state: "failed", reason: "model unavailable" }, { answer: "Third." });
+    const { slack, said } = fakeSlack({}, {}, { afterSaid: true });
+    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    await t.onAlert(alert);
+    await settle(t);
+    const ask = async (text: string, ts: string) => {
+      said.push({ channel: "C1", thread_ts: alert.ts, ts, user: "U7", text: `<@${BOT}> ${text}` });
+      await t.onFollowUp(asked(text, ts));
+      await settle(t);
+    };
+    await ask("one", "1796549901.000001");
+    await ask("two", "1796549902.000001");
+    await ask("three", "1796549903.000001");
+    const [, second, third] = runs.inputs.slice(2);
+    // The first follow-up's own query (E2, after the triage's E1) is the second's evidence too; the failed second
+    // follow-up added nothing.
+    for (const i of [second, third]) expect(i!.context).toMatchObject({ triage: { evidence: [{ id: "E1" }, { id: "E2" }] } });
+    // The failed follow-up's reply isn't a turn of the history; the first's answer is.
+    expect(third!.history).toEqual([
+      { role: "user", content: "@U7: one" },
+      { role: "assistant", content: expect.stringContaining("First answer") },
+      { role: "user", content: "@U7: two" },
+    ]);
   });
 });
 
