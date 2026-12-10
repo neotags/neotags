@@ -3,7 +3,7 @@
 {{- $grace := include "neotags.grace" . -}}
 {{- /* After the drain the process still closes the O2 server and MCP and flushes traces (up to 5 s): keep a margin. */}}
 {{- $need := addf (ceil (float64 (include "neotags.drainSec" .))) 15 -}}
-{{- if and $port (lt (float64 $grace) $need) -}}
+{{- if and (include "neotags.agentRuns" .) (lt (float64 $grace) $need) -}}
 {{- fail (printf "terminationGracePeriodSeconds (%s) must be at least config.agent.drainSec + 15 (%.0f) so agent runs can finish on shutdown" $grace $need) -}}
 {{- end -}}
 {{- if and $port (ne .Values.service.type "ClusterIP") -}}

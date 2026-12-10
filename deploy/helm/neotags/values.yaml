@@ -144,8 +144,9 @@ executor:
 strategy:
   maxSurge: 1
   maxUnavailable: 0
-# Empty: with config.o2Gateway.enabled, config.agent.drainSec + 20 (660 with the default drain: agent runs drain, then
-# the last events and traces go out), else 30. With the O2 gateway on it must be at least drainSec + 15; the chart checks.
+# Empty: with agent runs (config.o2Gateway.enabled, config.jobsApi.enabled or an agent route in config.routes),
+# config.agent.drainSec + 20 (660 with the default drain: agent runs drain, then the last events and traces go out),
+# else 30. With agent runs it must be at least drainSec + 15; the chart checks.
 terminationGracePeriodSeconds: ""
 
 serviceAccount:
