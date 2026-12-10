@@ -1,0 +1,108 @@
+# Plan: naming and structure
+
+Status: phase 1 done, phases 2-5 planned. Each phase starts when the work named in its "Pick up when" line starts, and ships inside that
+work's MR, never as a rename-only MR.
+
+## Why
+
+The code has grown four ways in (Slack mentions, alert posts, the OpenObserve panel, routine schedules), and a few
+words now mean two or three things. That costs readers more than any single bad name:
+
+- **skill**: a code procedure in `src/skills/` (kb-collect, kb-files, kb-ask; the model gets no tools), and an Agent
+  Skills pack loaded for agent runs (`src/tools/skillpacks.ts`, `read_skill`, `run_skill_command`). SRE-114 puts both in
+  one registry, so the word has to be settled first.
+- **gateway**: the entry points (`src/gateway/`), the O2 entry ("O2 gateway"), and the local model set
+  (`Gateway` / `createGateway` in `src/agent/models.ts`).
+- **tools**: `src/tools/` holds code-called clients and helpers (Slack reader, Onyx client, extract, redact, the skill
+  pack loader). The agent's tools come from `src/mcp/` and `src/sandbox/`.
+- **registry**: the skill list (`src/skills/registry.ts`) and alert firing state in Redis (`src/triage/registry.ts`).
+- **outbox**: `src/outbox/` (delivery) and `src/routines/outbox.ts` (a routine's delivery targets).
+
+The structure has drifted the same way. AGENTS.md says everything flows through `Task` -> router -> skill ->
+`Notifier`, which is true for one entry of four:
+
+| Entry | Decides | Does the work | Delivers |
+|---|---|---|---|
+| Slack mention | router | scripted skill | Notifier |
+| OpenObserve panel | fixed | agent run | SSE stream to the panel |
+| Alert post in Slack | triage's own rules | agent run | triage posts itself |
+| Schedule | fixed | pipeline + agent run | Outbox |
+
+## Target vocabulary
+
+One pipeline, four stages, used the same way in code, docs, config comments and `docs/architecture.html`:
+
+| Term | Means | Not |
+|---|---|---|
+| **entry** | A way in: Slack, O2 panel, internal API (routines), later GitHub/GitLab webhooks | "gateway" |
+| **route** | The choice of what handles a request: fixed triggers and code rules first, then one LLM call | |
+| **scripted skill** | Code drives; one-shot LLM calls through `LlmClient`, no tools; code does the writes | "skill" alone |
+| **skill pack** | An Agent Skills bundle an agent run may read and run commands from | "skill" alone |
+| **agent run** | The model drives: it picks tools in a loop (`RunManager`, `PiAgentRunner`), behind the tool and sandbox guards | "agent runtime" |
+| **delivery** | Posting the result: Notifier (replies), Outbox (routine reports), triage replies | |
+| **LLM gateway** | The remote OpenAI-compatible endpoint only | the local model set |
+
+Kept as they are: `LlmClient`, `RunManager`, `PiAgentRunner`, and Task / Run / Job / Period. They are consistent
+enough; renaming them is churn.
+
+Config keys are public API and stay (`o2Gateway`, `llm.routerModel`, `llm.chains.gate`, `agent.entries`). Only code
+names and prose change. A config key is renamed only with an alias and a deprecation note, in its own change.
+
+## Phase 1: glossary
+
+Pick up when: any time; it moves no code.
+
+- [x] Add a "Vocabulary" section to AGENTS.md with the table above.
+- [x] Update the AGENTS.md conventions line on `Task` -> router -> skill -> `Notifier` to describe entry -> route ->
+      scripted skill or agent run -> delivery, and say which entries don't route yet.
+- [ ] Use the same words in `docs/architecture.json` labels the next time the diagram is regenerated for another change
+      ("Scripted skills: code drives, one-shot LLM calls"; "Agent runs: model drives, picks tools in a loop").
+
+## Phase 2: routes registry (with SRE-114)
+
+Pick up when: the generic router work (SRE-114) starts. It rewrites `src/router/` and `src/skills/registry.ts` anyway.
+
+- [ ] Config: a `routes` registry; each route has `kind: scripted | agent`, a description for the LLM, optional fixed
+      `triggers` (commands, buttons, events) checked before the LLM, and for `agent` its `packs`.
+- [ ] Code: `Skill` -> `ScriptedSkill` (`src/skills/types.ts`); the router returns a route, not a skill.
+- [ ] Ordered code rules before the LLM step, so a rule can claim a message (a thread bound to a triage is a follow-up
+      unless another fixed trigger matches). Move triage's mention gate (`TriageHooks.onCommand` / `onFollowUp`) into
+      the registry as the `triage` and `triage-followup` routes.
+- [ ] Remove the "every mention in a triaged thread is a follow-up" gap from README and docs/design/006 §11.
+- [ ] Router prompt and intent span use "route" and the route's kind.
+
+## Phase 3: entries
+
+Pick up when: the next MR that changes `src/gateway/` beyond a small fix, once open work on the Slack mention handler
+has merged.
+
+- [ ] `src/gateway/` -> `src/entries/` (slack, o2, internal, http server, metrics).
+- [ ] Prose: "O2 gateway" -> "O2 entry" in docs and comments; design doc 002's filename and the `o2Gateway` config key
+      stay.
+
+## Phase 4: LLM layer
+
+Pick up when: the next change to model selection, chains or breakers.
+
+- [ ] Move `src/agent/llm.ts` (and `json.ts`, `breaker.ts` if only it uses them) to `src/llm/`, so the one-shot client
+      no longer sits next to `createAgent`.
+- [ ] `Gateway` / `createGateway` / `GatewayOptions` -> `LlmModels` / `createLlmModels` / `LlmModelsOptions`, and
+      `GatewayModel` -> `LlmModel` (about 75 references in 19 files). The object is the configured model set, chains and
+      breakers (config key `llm`), not the remote gateway. `GATEWAY_PROVIDER` stays: it names the remote endpoint to
+      pi-ai.
+- [ ] In code only, the `gate` chain reads as the router's chain (`ROUTER_CHAIN = "gate"`); the config key stays.
+
+## Phase 5: integrations and small collisions
+
+Pick up when: touching the files involved for another reason.
+
+- [ ] `src/tools/` -> `src/integrations/` (slack, onyx, extract, redact); `skillpacks.ts` moves next to the agent run
+      code (`src/runs/` or `src/skillpacks/`), since only agent runs use it.
+- [ ] `TriageRegistry` -> `FiringStore` (`src/triage/registry.ts` -> `firings.ts`).
+- [ ] `src/routines/outbox.ts` -> `src/routines/targets.ts`.
+
+## Done when
+
+- AGENTS.md's layout and vocabulary match the tree, and every phase's MR updated both.
+- "skill" never appears without "scripted" or "pack" in new code and docs.
+- `npm run typecheck`, `npm test`, `npm run build` pass after each phase; no config key changed without an alias.
