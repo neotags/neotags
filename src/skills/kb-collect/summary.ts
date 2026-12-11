@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { parseWith } from "../../agent/json.js";
-import type { LlmClient, Purpose } from "../../agent/llm.js";
+import { parseWith } from "../../llm/json.js";
+import type { LlmClient, Purpose } from "../../llm/client.js";
 import { chunk, line, transcriptOf, type Msg, type Prepared } from "./prepare.js";
 
 /** Bump when the stored document layout/fields change, so old entries can be found and re-summarized. */

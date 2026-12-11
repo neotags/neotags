@@ -2,7 +2,7 @@ import ExcelJS from "exceljs";
 import JSZip from "jszip";
 import { pino } from "pino";
 import { describe, expect, it, vi } from "vitest";
-import type { LlmClient } from "../src/agent/llm.js";
+import type { LlmClient } from "../src/llm/client.js";
 import { routerFor } from "./router-fakes.js";
 import { createKbAsk, pickSources, searchFailure, toMrkdwn } from "../src/skills/kb-ask/index.js";
 import { createKbCollect } from "../src/skills/kb-collect/index.js";

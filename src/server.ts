@@ -2,8 +2,8 @@ import { hostname } from "node:os";
 import { webApi } from "@slack/bolt";
 import { pino } from "pino";
 import { S3ArtifactStore } from "./artifacts/index.js";
-import { createLlm, type LlmClient } from "./agent/llm.js";
-import { createGateway, type Gateway } from "./agent/models.js";
+import { createLlm, type LlmClient } from "./llm/client.js";
+import { createLlmModels, type LlmModels } from "./llm/models.js";
 import { CHAINS, inputBudgetTokens, llmConfigured, loadConfig } from "./config/index.js";
 import { routinePackIssues } from "./config/routines.js";
 import { createPortServer, type PortServer, type Route } from "./entries/http.js";
@@ -44,15 +44,15 @@ if (telemetry) log.info({ captureContent: cfg.telemetry.captureContent }, "traci
 // Optional integrations: the bot still starts without them and tells users what is missing.
 let llm: LlmClient | undefined;
 let routerLlm: LlmClient | undefined;
-let gateway: Gateway | undefined;
+let llmModels: LlmModels | undefined;
 if (llmConfigured(cfg.llm)) {
-  const g = createGateway(cfg, {
+  const g = createLlmModels(cfg, {
     onBreakerChange: (model, state) =>
       state === "closed" ? log.info({ model, breaker: state }, "llm model available again") : log.warn({ model, breaker: state }, "llm model circuit breaker"),
   });
-  gateway = g;
-  llm = createLlm(cfg, { gateway: g });
-  routerLlm = createLlm(cfg, { role: "router", gateway: g });
+  llmModels = g;
+  llm = createLlm(cfg, { llmModels: g });
+  routerLlm = createLlm(cfg, { role: "router", llmModels: g });
   const chains = Object.fromEntries(
     CHAINS.map((c) => [c, g.policy.steps(c).map((s) => (s.effort ? `${s.model.id}@${s.effort}` : s.model.id))]),
   );
@@ -191,7 +191,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => void shutdown(sig));
 
 if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
-  if (!gateway) log.error("o2Gateway, jobsApi or an agent route is configured but no LLM is; agent runs are not started");
+  if (!llmModels) log.error("o2Gateway, jobsApi or an agent route is configured but no LLM is; agent runs are not started");
   else {
     const index = await loadConfiguredSkillPacks(cfg, log);
     const packIssues = [...routinePackIssues(cfg.routines, (p) => index.get(p)?.sandbox !== undefined), ...stepPackIssues(cfg, index)];
@@ -201,7 +201,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
     log.info({ versions }, "agent versions");
     mcp = await startMcp(cfg, log);
     const executor = createSkillExecutor(cfg, index, log);
-    runs = createRunManager(cfg, { gateway, index, log, mcp, executor, ...(sessionLock && { sessionLock }) });
+    runs = createRunManager(cfg, { llmModels, index, log, mcp, executor, ...(sessionLock && { sessionLock }) });
     const routes: Record<string, Route> = {};
     let jobSlots: Slots | undefined;
     if (cfg.o2Gateway.enabled) routes["/o2_agent/"] = createO2Entry({
@@ -209,10 +209,10 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
       key: cfg.secrets.o2AgentKey!,
       runs,
       log,
-      ...(cfg.agent.images.enabled && { images: { limits: cfg.agent.images, sees: () => gateway.policy.sees("agent") } }),
+      ...(cfg.agent.images.enabled && { images: { limits: cfg.agent.images, sees: () => llmModels.policy.sees("agent") } }),
     }).route;
     if (cfg.jobsApi.enabled) {
-      const g = gateway;
+      const g = llmModels;
       const r = runs;
       const jobs = createJobRunner({ cfg, runs, log, modelAvailable: () => g.policy.steps("job").some((s) => s.breaker.state !== "open") });
       jobSlots = jobs.slots;

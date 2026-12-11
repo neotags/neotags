@@ -1,7 +1,7 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { Logger } from "pino";
 import type { ToolGuard } from "../agent/index.js";
-import type { Gateway } from "../agent/models.js";
+import type { LlmModels } from "../llm/models.js";
 import { JOB_CALLERS, type Config } from "../config/index.js";
 import type { McpHub } from "../mcp/index.js";
 import { EXEC_TOOL, skillExecTool, type SkillExecutor } from "../sandbox/index.js";
@@ -49,7 +49,7 @@ export function jobOnlyPacks(cfg: Pick<Config, "agent" | "routines" | "routes">)
 export function createRunManager(
   cfg: Config,
   deps: {
-    gateway: Gateway;
+    llmModels: LlmModels;
     index: SkillPackIndex;
     log: Logger;
     /** MCP tools behind its tool guard (`startMcp`). */
@@ -90,7 +90,7 @@ export function createRunManager(
       }
     : undefined;
   const runner = new PiAgentRunner({
-    gateway: deps.gateway,
+    llmModels: deps.llmModels,
     index: deps.index,
     botName: cfg.bot.name,
     entries: a.entries,

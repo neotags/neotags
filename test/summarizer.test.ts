@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ChatMessage, LlmClient } from "../src/agent/llm.js";
+import type { ChatMessage, LlmClient } from "../src/llm/client.js";
 import { chunk, excerpts, fitToBudget, line, prepare, transcriptOf } from "../src/skills/kb-collect/prepare.js";
 import { renderMarkdown, summarizeThread } from "../src/skills/kb-collect/summary.js";
 import type { SlackMessage } from "../src/tools/slack.js";

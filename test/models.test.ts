@@ -2,9 +2,9 @@ import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { CircuitBreaker, type BreakerState } from "../src/agent/breaker.js";
-import { ModelUnavailableError, PiLlmClient, createLlm, effortRequest, isRequestError, isTransientError, mergeBody } from "../src/agent/llm.js";
-import { createGateway } from "../src/agent/models.js";
+import { CircuitBreaker, type BreakerState } from "../src/llm/breaker.js";
+import { ModelUnavailableError, PiLlmClient, createLlm, effortRequest, isRequestError, isTransientError, mergeBody } from "../src/llm/client.js";
+import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
@@ -22,7 +22,7 @@ const flash = `  models:
 
 describe("model chains config", () => {
   it("resolves every chain to its model and effort, one breaker per model", () => {
-    const { policy, model, routerModel } = createGateway(cfgFor(chains(flash)));
+    const { policy, model, routerModel } = createLlmModels(cfgFor(chains(flash)));
     expect(policy.steps("agent")).toMatchObject([{ key: "flash", model: { id: "flash-model", reasoning: true }, effort: "high", finalEffort: "max" }]);
     expect(policy.steps("gate")[0]).toMatchObject({ effort: "none" });
     expect(policy.steps("summary")[0]!.breaker).toBe(policy.steps("agent")[0]!.breaker);
@@ -35,12 +35,12 @@ describe("model chains config", () => {
     const to = lines.findIndex((l) => l.startsWith("  #   breaker:"));
     expect(from).toBeGreaterThan(0);
     const block = lines.slice(from, to + 1).map((l) => "  " + l.slice(4).replace(/\s+#.*$/, "")).join("\n");
-    const { policy } = createGateway(cfgFor(`llm:\n${block.replace("<gateway model id>", "m")}\n`));
+    const { policy } = createLlmModels(cfgFor(`llm:\n${block.replace("<gateway model id>", "m")}\n`));
     expect(policy.steps("agent")[0]).toMatchObject({ model: { id: "m" }, effort: "high", finalEffort: "max" });
   });
 
   it("ignores llm.model once chains are set", () => {
-    const g = createGateway(cfgFor(chains(flash), { LLM_MODEL: "legacy" }));
+    const g = createLlmModels(cfgFor(chains(flash), { LLM_MODEL: "legacy" }));
     expect(g.model.id).toBe("flash-model");
   });
 
@@ -54,7 +54,7 @@ describe("model chains config", () => {
     gate: [{ model: flash }]
     summary: [{ model: flash }]
 `));
-    expect(createGateway(c).model).toMatchObject({
+    expect(createLlmModels(c).model).toMatchObject({
       compat: { supportsStore: false, supportsDeveloperRole: false, thinkingFormat: "deepseek", supportsReasoningEffort: true },
       thinkingLevelMap: { max: "max" },
     });
@@ -74,7 +74,7 @@ describe("model chains config", () => {
   });
 
   it("builds chains without effort from llm.model / llm.routerModel", () => {
-    const g = createGateway(cfgFor("", { LLM_MODEL: "big", LLM_ROUTER_MODEL: "small" }));
+    const g = createLlmModels(cfgFor("", { LLM_MODEL: "big", LLM_ROUTER_MODEL: "small" }));
     expect(g.policy.steps("gate").map((s) => s.model.id)).toEqual(["small"]);
     for (const c of ["agent", "job", "summary"] as const) expect(g.policy.steps(c).map((s) => s.model.id)).toEqual(["big"]);
     expect(g.policy.steps("agent")[0]).not.toHaveProperty("effort");
@@ -188,7 +188,7 @@ describe("PiLlmClient with a model policy", () => {
     const cfg = cfgFor(`llm:
   failover: { breaker: { failures: ${failures} } }
 `, { LLM_MODEL: "m" });
-    const { policy } = createGateway(cfg);
+    const { policy } = createLlmModels(cfg);
     const breaker = policy.steps("summary")[0]!.breaker;
     const client = (complete: () => Promise<never>) => new PiLlmClient({ complete, policy, timeoutMs: 60_000, maxRetries, sleep: async () => {} });
     return { breaker, client };
@@ -280,7 +280,7 @@ describe("PiLlmClient with a model policy", () => {
     gate: [{ model: m, effort: none }]
     summary: [{ model: m, effort: none }]
 `);
-    const { policy } = createGateway(cfg);
+    const { policy } = createLlmModels(cfg);
     let payload: unknown;
     const complete = async (_c: never, o: { onPayload: (p: unknown) => unknown }) => {
       payload = o.onPayload({ model: "m", chat_template_kwargs: { from_pi: true } });
@@ -350,11 +350,11 @@ describe("chains against a fake gateway", () => {
     const models = "    g: { id: gate-model }\n    s: { id: summary-model }\n    a: { id: agent-model }\n";
     const chainsYaml = "    agent: [{ model: a }]\n    job: [{ model: a }]\n    gate: [{ model: g }]\n    summary: [{ model: s }]\n";
     const cfg = cfgFor(yamlFor(gw.url, models, chainsYaml));
-    const gateway = createGateway(cfg);
-    const llm = createLlm(cfg, { gateway });
+    const llmModels = createLlmModels(cfg);
+    const llm = createLlm(cfg, { llmModels });
     for (const purpose of ["router", "notes", "summary", "fileSummary", "answer"] as const) await llm.chat(hi, { purpose });
     await llm.chat(hi);
-    await createLlm(cfg, { role: "router", gateway }).chat(hi, { purpose: "summary" });
+    await createLlm(cfg, { role: "router", llmModels }).chat(hi, { purpose: "summary" });
     expect(gw.seen.map((b) => b.model)).toEqual(["gate-model", "summary-model", "summary-model", "summary-model", "summary-model", "summary-model", "gate-model"]);
   });
 
@@ -373,7 +373,7 @@ describe("chains against a fake gateway", () => {
     let t = 0;
     const states: string[] = [];
     const cfg = cfgFor(yamlFor(gw.url, "    m: { id: missing-model }\n", allOn("[{ model: m }]")));
-    const llm = createLlm(cfg, { gateway: createGateway(cfg, { now: () => t, onBreakerChange: (m, s) => states.push(`${m}:${s}`) }) });
+    const llm = createLlm(cfg, { llmModels: createLlmModels(cfg, { now: () => t, onBreakerChange: (m, s) => states.push(`${m}:${s}`) }) });
 
     for (let i = 0; i < 5; i++) await expect(llm.chat(hi)).rejects.not.toThrow(ModelUnavailableError);
     await expect(llm.chat(hi)).rejects.toThrow(ModelUnavailableError);

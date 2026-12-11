@@ -5,8 +5,8 @@ import { diag } from "@opentelemetry/api";
 import { ExportResultCode, type ExportResult } from "@opentelemetry/core";
 import { tracedStreamFn } from "../src/agent/index.js";
 import { endChatSpan, inSpan, MAX_PROMPT_CHARS, recordedPrompt, startChatSpan } from "../src/telemetry/spans.js";
-import { PiLlmClient } from "../src/agent/llm.js";
-import { createGateway } from "../src/agent/models.js";
+import { PiLlmClient } from "../src/llm/client.js";
+import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
 import { routerFor } from "./router-fakes.js";
 import type { ScriptedSkill, SkillContext } from "../src/skills/types.js";
@@ -26,7 +26,7 @@ const flushed = async (): Promise<ReadableSpan[]> => {
 const log = pino({ level: "silent" });
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
 // Single-model setup: every chain runs on m1, without effort.
-const { policy } = createGateway(loadConfig({ ...base, LLM_MODEL: "m1" }));
+const { policy } = createLlmModels(loadConfig({ ...base, LLM_MODEL: "m1" }));
 /** A span's `gen_ai.input.messages` or `gen_ai.output.messages`, parsed. */
 const messages = (s: ReadableSpan, key: "input" | "output") => JSON.parse(String(s.attributes[`gen_ai.${key}.messages`])) as Record<string, unknown>[];
 

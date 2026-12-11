@@ -171,7 +171,7 @@ describe("createSlackReader", () => {
 
 describe("extractJson", () => {
   it("handles bare JSON, fences, prose, and code fences inside string values", async () => {
-    const { extractJson } = await import("../src/agent/json.js");
+    const { extractJson } = await import("../src/llm/json.js");
     const obj = { a: "run:\n```\nls\n```", b: 1 };
     expect(extractJson(JSON.stringify(obj))).toEqual(obj);
     expect(extractJson("```json\n" + JSON.stringify(obj) + "\n```")).toEqual(obj);

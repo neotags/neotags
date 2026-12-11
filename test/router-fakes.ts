@@ -1,5 +1,5 @@
 import type { Logger } from "pino";
-import type { LlmClient } from "../src/agent/llm.js";
+import type { LlmClient } from "../src/llm/client.js";
 import type { Config } from "../src/config/index.js";
 import { Router } from "../src/router/index.js";
 import { buildRoutes } from "../src/router/registry.js";

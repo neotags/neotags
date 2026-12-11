@@ -6,7 +6,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { Logger } from "pino";
 import { afterEach, describe, expect, it } from "vitest";
 import { EXECUTED_ARGS, RESULT_DATA } from "../src/agent/executed.js";
-import { createGateway } from "../src/agent/models.js";
+import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
 import { boundedContext, boundedHistory, createO2Entry, orgNotes, type O2Entry, type O2EntryOptions } from "../src/entries/o2.js";
 import { cap, resultSummary, title } from "../src/entries/o2-events.js";
@@ -196,7 +196,7 @@ function piRunner(replies: Reply[], tools: AgentTool<any>[]) {
   const stream = scripted(replies);
   const runner = new PiAgentRunner({
     jobOnly: [],
-    gateway: createGateway(cfg),
+    llmModels: createLlmModels(cfg),
     index,
     botName: "moose",
     entries: { o2: ["o2-query-assistant"] },

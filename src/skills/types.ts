@@ -1,5 +1,5 @@
 import type { Logger } from "pino";
-import type { LlmClient } from "../agent/llm.js";
+import type { LlmClient } from "../llm/client.js";
 import type { OnyxClient } from "../tools/onyx.js";
 import type { SlackReader } from "../tools/slack.js";
 import type { Notifier, Task } from "../task.js";

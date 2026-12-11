@@ -5,7 +5,7 @@ import { SpanStatusCode, trace, TraceFlags } from "@opentelemetry/api";
 import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trace";
 import { beforeEach, describe, expect, it } from "vitest";
 import { SPAN_ATTRIBUTES, traceToolCalls } from "../src/agent/index.js";
-import { createGateway } from "../src/agent/models.js";
+import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
 import { RunManager } from "../src/runs/manager.js";
 import { PiAgentRunner, type PiRunnerOptions } from "../src/runs/pi-runner.js";
@@ -56,7 +56,7 @@ function setup(replies: Reply[], o: { captureContent?: boolean; runner?: Partial
   const stream = scripted(replies);
   const runner = new PiAgentRunner({
     jobOnly: [],
-    gateway: createGateway(cfg),
+    llmModels: createLlmModels(cfg),
     index,
     botName: "moose",
     entries: { o2: ["o2-query-assistant"] },
@@ -248,7 +248,7 @@ describe("agent run traces", () => {
     const { spans, chats } = await run([callTool("o2__SearchSQL", { sql: "select 1" }, "c1"), say("saw it"), say("final")], {
       captureContent: true,
       input: withImage,
-      runner: { gateway: createGateway(seeing) },
+      runner: { llmModels: createLlmModels(seeing) },
     });
     expect(chats.length).toBeGreaterThan(1);
     for (const c of chats) expect(c.attributes["neotags.input.images"]).toBe(1);

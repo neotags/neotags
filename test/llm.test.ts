@@ -2,8 +2,8 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { toBeforeToolCall } from "../src/agent/index.js";
-import { LlmError, PiLlmClient, createLlm } from "../src/agent/llm.js";
-import { createGateway } from "../src/agent/models.js";
+import { LlmError, PiLlmClient, createLlm } from "../src/llm/client.js";
+import { createLlmModels } from "../src/llm/models.js";
 import { inputBudgetTokens, loadConfig } from "../src/config/index.js";
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
@@ -60,34 +60,34 @@ describe("llm limits config", () => {
   });
 });
 
-describe("createGateway", () => {
+describe("createLlmModels", () => {
   it("builds an openai-completions model from config, passing compat flags through", () => {
     const c = cfgFor(
       { LLM_MODEL: "m", LLM_BASE_URL: "http://gw.test/v1" },
       "llm:\n  contextWindow: 32000\n  compat:\n    supportsStore: false\n",
     );
-    const { model } = createGateway(c);
+    const { model } = createLlmModels(c);
     expect(model).toMatchObject({
       id: "m", api: "openai-completions", baseUrl: "http://gw.test/v1", contextWindow: 32000,
       compat: { supportsStore: false, supportsDeveloperRole: false },
     });
   });
   it("sends the system prompt as 'system', not 'developer', unless the gateway opts in", () => {
-    expect(createGateway(cfgFor({ LLM_MODEL: "m" })).model.compat).toEqual({ supportsDeveloperRole: false });
+    expect(createLlmModels(cfgFor({ LLM_MODEL: "m" })).model.compat).toEqual({ supportsDeveloperRole: false });
     const optIn = cfgFor({ LLM_MODEL: "m" }, "llm:\n  compat:\n    supportsDeveloperRole: true\n");
-    expect(createGateway(optIn).model.compat).toEqual({ supportsDeveloperRole: true });
+    expect(createLlmModels(optIn).model.compat).toEqual({ supportsDeveloperRole: true });
   });
 });
 
 describe("router model", () => {
   it("is optional, comes from file or env, and falls back to the main model", () => {
-    expect(createGateway(cfgFor({ LLM_MODEL: "big" })).routerModel.id).toBe("big");
-    expect(createGateway(cfgFor({ LLM_MODEL: "big", LLM_ROUTER_MODEL: "small" })).routerModel.id).toBe("small");
+    expect(createLlmModels(cfgFor({ LLM_MODEL: "big" })).routerModel.id).toBe("big");
+    expect(createLlmModels(cfgFor({ LLM_MODEL: "big", LLM_ROUTER_MODEL: "small" })).routerModel.id).toBe("small");
     const c = cfgFor({ LLM_MODEL: "big" }, "llm:\n  routerModel: flash\n");
-    const g = createGateway(c);
+    const g = createLlmModels(c);
     expect(g.model.id).toBe("big");
     expect(g.routerModel).toMatchObject({ id: "flash", baseUrl: g.model.baseUrl, api: "openai-completions" });
-    const same = createGateway(cfgFor({ LLM_MODEL: "big", LLM_ROUTER_MODEL: "big" }));
+    const same = createLlmModels(cfgFor({ LLM_MODEL: "big", LLM_ROUTER_MODEL: "big" }));
     expect(same.routerModel).toBe(same.model); // identical id: one model registered, not two
   });
 });
@@ -277,9 +277,9 @@ describe("end to end against a fake OpenAI-compatible gateway", () => {
   it("sends the router model for the router role and the main model otherwise, on one gateway", async () => {
     const gw = await fakeGateway(() => sse("ok"));
     const cfg = cfgFor({ LLM_BASE_URL: gw.url, LLM_MODEL: "big-model", LLM_ROUTER_MODEL: "flash-model", LLM_API_KEY: "sk-test" });
-    const gateway = createGateway(cfg);
-    await createLlm(cfg, { role: "router", gateway }).chat([{ role: "user", content: "route me" }]);
-    await createLlm(cfg, { gateway }).chat([{ role: "user", content: "summarize me" }]);
+    const llmModels = createLlmModels(cfg);
+    await createLlm(cfg, { role: "router", llmModels }).chat([{ role: "user", content: "route me" }]);
+    await createLlm(cfg, { llmModels }).chat([{ role: "user", content: "summarize me" }]);
     expect(gw.seen.map((r) => r.body?.model)).toEqual(["flash-model", "big-model"]);
     expect(gw.seen.every((r) => r.auth === "Bearer sk-test" && r.url === "/v1/chat/completions")).toBe(true);
   });

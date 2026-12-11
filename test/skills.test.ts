@@ -1,6 +1,6 @@
 import { pino } from "pino";
 import { describe, expect, it, vi } from "vitest";
-import type { LlmClient } from "../src/agent/llm.js";
+import type { LlmClient } from "../src/llm/client.js";
 import { routerFor } from "./router-fakes.js";
 import { createKbCollect, docId } from "../src/skills/kb-collect/index.js";
 import type { SkillContext } from "../src/skills/types.js";

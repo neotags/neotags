@@ -1,8 +1,8 @@
 import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
 import type { ChainName, Config, Effort } from "../config/index.js";
 import { endChatSpan, recordedInput, startChatSpan } from "../telemetry/spans.js";
-import { thinkingChars } from "./message.js";
-import { createGateway, type ChainStep, type Gateway, type ModelPolicy } from "./models.js";
+import { thinkingChars } from "../agent/message.js";
+import { createLlmModels, type ChainStep, type LlmModels, type ModelPolicy } from "./models.js";
 
 export interface ChatMessage {
   role: "system" | "user";
@@ -12,9 +12,12 @@ export interface ChatMessage {
 /** What a call is for; config (llm.outputTokens) sets the output budget of each. */
 export type Purpose = "router" | "notes" | "summary" | "fileSummary" | "answer";
 
+/** The router's model chain: config calls it `gate` (llm.chains.gate), a public key that keeps its name. */
+export const ROUTER_CHAIN = "gate" satisfies ChainName;
+
 /** Model chain (llm.chains) each purpose runs on. */
 export const PURPOSE_CHAIN: Record<Purpose, ChainName> = {
-  router: "gate",
+  router: ROUTER_CHAIN,
   notes: "summary",
   summary: "summary",
   fileSummary: "summary",
@@ -257,14 +260,14 @@ export class PiLlmClient implements LlmClient {
  */
 export function createLlm(
   cfg: Config,
-  opts: { role?: "default" | "router"; gateway?: Gateway } = {},
+  opts: { role?: "default" | "router"; llmModels?: LlmModels } = {},
 ): LlmClient {
-  const gateway = opts.gateway ?? createGateway(cfg);
+  const llmModels = opts.llmModels ?? createLlmModels(cfg);
   return new PiLlmClient({
-    complete: (context, o, step) => gateway.models.complete(step!.model, context, o),
-    policy: gateway.policy,
+    complete: (context, o, step) => llmModels.models.complete(step!.model, context, o),
+    policy: llmModels.policy,
     captureContent: cfg.telemetry.captureContent,
-    ...(opts.role === "router" && { chain: "gate" as const }),
+    ...(opts.role === "router" && { chain: ROUTER_CHAIN }),
     timeoutMs: cfg.llm.timeoutMs,
     maxRetries: cfg.llm.maxRetries,
     maxTokensCap: cfg.llm.maxTokens,
