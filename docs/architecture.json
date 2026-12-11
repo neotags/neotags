@@ -129,7 +129,7 @@
     {
       "id": "skills",
       "type": "backend",
-      "label": "Scripted skills",
+      "label": "Code skills",
       "sublabel": "code drives · one-shot LLM calls",
       "pos": [
         1080,
@@ -663,9 +663,9 @@
     },
     {
       "dot": "violet",
-      "title": "Scripted skills vs agent runs",
+      "title": "Code skills vs agent runs",
       "items": [
-        "Every Slack mention is routed from one registry: scripted skills, triage and triage-followup, and agent routes added with config only",
+        "Every Slack mention is routed from one registry: code skills, triage and triage-followup, and agent routes added with config only",
         "kb-collect calls the LLM client, Onyx and Notifier directly: no agent loop needed",
         "The O2 assistant runs a pi Agent per question (RunManager: queue, per-session lock, budgets, drain)",
         "Every agent tool call passes a code-side guard first: MCP Tool Guard, or the sandbox guard for skill-pack commands"

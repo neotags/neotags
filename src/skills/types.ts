@@ -32,7 +32,7 @@ export interface SkillAction {
   channel: string;
 }
 
-export interface ScriptedSkill {
+export interface CodeSkill {
   /** Stable id; also the Slack action-id prefix (`<name>:<action>`). */
   name: string;
   /** One line the router LLM uses to decide when this skill applies. */

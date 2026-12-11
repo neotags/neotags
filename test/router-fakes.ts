@@ -5,7 +5,7 @@ import { Router } from "../src/router/index.js";
 import { buildRoutes } from "../src/router/registry.js";
 import type { TriageRouteHooks } from "../src/router/routes.js";
 import type { RunManager } from "../src/runs/index.js";
-import type { ScriptedSkill, SkillContext } from "../src/skills/types.js";
+import type { CodeSkill, SkillContext } from "../src/skills/types.js";
 import type { Notifier } from "../src/task.js";
 import type { SlackReader } from "../src/integrations/slack.js";
 
@@ -14,7 +14,7 @@ export function routerFor(o: {
   botName: string;
   notifier: Notifier;
   log: Logger;
-  skills: ScriptedSkill[];
+  skills: CodeSkill[];
   context: () => SkillContext | undefined;
   llm?: LlmClient | undefined;
   slack?: SlackReader;

@@ -35,8 +35,8 @@ src/entries/            Slack Events entry (Bolt, HTTP), mention stripping, even
 src/llm/                the LLM layer: models.ts (LlmModels: the configured models on the LLM gateway, their chains and circuit breakers), client.ts (tool-less one-shot LlmClient, createLlm; ROUTER_CHAIN), json.ts, breaker.ts
 src/agent/              pi Agent factory + tool guard, GenAI message helpers
 src/runs/               RunManager (state machine, concurrency, per-session lock, budgets, rate limit, drain) + AgentRunner (pi-agent-core); the O2 entry submits to it; job.ts: runJob (routine runs: config checks, own concurrency slots); images.ts: attached images (type from bytes, caps, notes; docs/design/012); output.ts: submit_output (structured output, ajv)
-src/router/             routing over one registry (registry.ts): routes.ts (scripted skills, triage and triage-followup, fixed triggers), agent.ts (config agent routes: an agent run with the route's packs and MCP servers); fixed triggers, then one tool-less LLM call that sees the thread; also dispatches button actions
-src/skills/             ScriptedSkill interface; kb-collect/ (thread -> redact -> summarize -> Onyx upsert, Undo); kb-files/ (Slack files -> extract -> redact -> Onyx); kb-ask/ (Onyx search -> grounded, cited answer)
+src/router/             routing over one registry (registry.ts): routes.ts (code skills, triage and triage-followup, fixed triggers), agent.ts (config agent routes: an agent run with the route's packs and MCP servers); fixed triggers, then one tool-less LLM call that sees the thread; also dispatches button actions
+src/skills/             CodeSkill interface; kb-collect/ (thread -> redact -> summarize -> Onyx upsert, Undo); kb-files/ (Slack files -> extract -> redact -> Onyx); kb-ask/ (Onyx search -> grounded, cited answer)
 src/integrations/       clients and helpers code calls (not agent tools): slack (thread reader, file download), onyx (ingestion + search client), extract (PDF/DOCX/XLSX/PPTX/text -> sections), redact (secret scrubbing)
 src/skillpacks/         allowlisted Agent Skills loader + read_skill tools; step packs' pipeline specs (agent runs, routines and the sandbox guard use it)
 src/telemetry/          OpenTelemetry setup (OTLP via OTEL_* env) and GenAI spans: invoke_agent per task / run -> chat per LLM request, execute_tool per tool call; content redacted
@@ -58,13 +58,13 @@ Planned (don't pre-build): review skills (pi `Agent` + tools through the tool gu
 
 ## Vocabulary
 
-Requests are meant to go entry -> route -> scripted skill or agent run -> delivery; today only Slack mentions route (see Conventions). Use these words the same way in code, docs and config comments; renames toward them are phased in docs/plans/naming-and-structure.md.
+Requests are meant to go entry -> route -> code skill or agent run -> delivery; today only Slack mentions route (see Conventions). Use these words the same way in code, docs and config comments; renames toward them are phased in docs/plans/naming-and-structure.md.
 
 | Term | Means | Not |
 |---|---|---|
 | **entry** | A way in: Slack (`src/entries/slack.ts`), the O2 panel (`o2.ts`), the internal API for routines (`internal.ts`); later GitHub/GitLab webhooks | "gateway" |
-| **route** | What handles a request, chosen by the router from one registry (`src/router/`): a scripted skill, triage, or a config agent route | |
-| **scripted skill** | Code drives: it fetches, makes one-shot LLM calls through `LlmClient` with no tools, and does the writes (`src/skills/`: kb-collect, kb-files, kb-ask) | "skill" alone |
+| **route** | What handles a request, chosen by the router from one registry (`src/router/`): a code skill, triage, or a config agent route | |
+| **code skill** | Code drives: it fetches, makes one-shot LLM calls through `LlmClient` with no tools, and does the writes (`src/skills/`: kb-collect, kb-files, kb-ask) | "skill" alone; "scripted skill" (a skill pack's `scripts/` are pack files) |
 | **skill pack** | An Agent Skills bundle (`src/skillpacks/`): one an agent run may read and run commands from, or a step pack (front matter `pipeline`) whose commands only the routine pipeline engine runs | "skill" alone |
 | **agent run** | The model drives: it picks tools in a loop, behind the tool and sandbox guards (`src/runs/`: `RunManager`, `PiAgentRunner`) | "agent runtime" |
 | **delivery** | Posting the result: the Notifier (replies), the Outbox (routine reports), triage's replies, the O2 panel's SSE stream (`src/entries/o2-stream.ts`) | |
@@ -76,7 +76,7 @@ Config keys are public API and keep their names (`o2Gateway`, `llm.routerModel`,
 
 - TypeScript, ESM (`"type": "module"`), NodeNext resolution: import local files with the `.js` extension. Node >= 24, strict mode, `noUncheckedIndexedAccess` on.
 - Match the surrounding code's style and comment density; comments explain *why*, not what.
-- Slack mentions and DMs flow through `Task` -> router -> route (scripted skill, triage, or agent run) -> delivery. The other entries don't route yet: the O2 panel and routines start agent runs directly, and alert posts go to triage, which starts its own agent runs. A new Slack capability is a route: a config agent route with skill packs, or a scripted skill in the registry. Only the Notifier posts to Slack/GitHub, with two exceptions that need the message's `ts`: routines' Outbox (`src/outbox/`) posts their reports and owner notices itself, to record each step and upload to the thread; alert triage (`src/triage/`) posts one reply per thread of a firing and edits it as the runs finish. New capabilities are new scripted skills, skill packs or tools, not entry changes.
+- Slack mentions and DMs flow through `Task` -> router -> route (code skill, triage, or agent run) -> delivery. The other entries don't route yet: the O2 panel and routines start agent runs directly, and alert posts go to triage, which starts its own agent runs. A new Slack capability is a route: a config agent route with skill packs, or a code skill in the registry. Only the Notifier posts to Slack/GitHub, with two exceptions that need the message's `ts`: routines' Outbox (`src/outbox/`) posts their reports and owner notices itself, to record each step and upload to the thread; alert triage (`src/triage/`) posts one reply per thread of a firing and edits it as the runs finish. New capabilities are new code skills, skill packs or tools, not entry changes.
 - Guardrails (allowlists, authz, redaction) are enforced in code before tools run. Slack content is untrusted input: the summarizer LLM gets no tools; writes to Onyx are performed by code, not chosen by the model.
 - Every LLM call is traced: one-shot calls go through `LlmClient` (`createLlm`), tool-using agents through `createAgent` or the RunManager's `PiAgentRunner`; each emits a `chat <model>` span per gateway request and an `execute_tool` span per tool call (`src/telemetry/spans.ts`). Don't call `llmModels.models.complete` / `streamSimple` directly; a new call path must use `startChatSpan` / `endChatSpan` with a `purpose`, and a test that checks its span. Prompts, replies and tool input/output go on spans only behind `telemetry.captureContent`, and only through `recorded()` (redaction).
 - The bot name is configuration only. Detect mentions by bot user ID, never by name.

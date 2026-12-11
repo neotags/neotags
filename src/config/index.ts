@@ -90,7 +90,7 @@ const fileSchema = z.object({
       disabled: z.array(z.string()).default([]),
     })
     .prefault({}),
-  // The route registry beyond the built-in routes (BUILTIN_ROUTES; skills.disabled leaves a scripted one out). A built-in
+  // The route registry beyond the built-in routes (BUILTIN_ROUTES; skills.disabled leaves a code skill out). A built-in
   // name takes only more `triggers`; a new name is an agent route: a Slack request answered by an agent run with its
   // `packs`, and only the MCP servers in `mcp` (none by default). Triggers are regexes matched against the whole
   // request after the mention, case-insensitive, checked before the router's LLM.

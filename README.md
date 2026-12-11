@@ -33,7 +33,7 @@ Try it: invite the bot to a public channel (private channels are off unless `sla
 
 Every Slack mention and DM goes to the router, which picks one route from a single registry:
 
-- **Built-in routes:** the scripted skills `kb-collect`, `kb-files` and `kb-ask`; `triage` (in a thread of a `triage.channels` channel) and `triage-followup` (in a thread this bot has triaged).
+- **Built-in routes:** the code skills `kb-collect`, `kb-files` and `kb-ask`; `triage` (in a thread of a `triage.channels` channel) and `triage-followup` (in a thread this bot has triaged).
 - **Agent routes** are added with configuration only: a Slack request answered by an agent run with the route's skill packs. A route gets only the MCP servers it lists, as the service account; none by default.
 
   ```yaml

@@ -5,7 +5,7 @@ import { redact } from "../../integrations/redact.js";
 import { checkChannel } from "../channel-policy.js";
 import { collectFiles, describeCollected, sharedFiles, type CollectResult } from "../kb-files/collect.js";
 import { undoEntries, undoValue } from "../kb-files/index.js";
-import type { ScriptedSkill, SkillAction, SkillContext } from "../types.js";
+import type { CodeSkill, SkillAction, SkillContext } from "../types.js";
 
 /** Deterministic, so recording the same thread again updates the same KB entry. */
 export const docId = (channel: string, threadTs: string) => `neotags-slack-${channel}-${threadTs}`;
@@ -46,7 +46,7 @@ function resultBlocks(s: Summary, ids: string[], redactions: number, permalink: 
   ];
 }
 
-export function createKbCollect(): ScriptedSkill {
+export function createKbCollect(): CodeSkill {
   return {
     name: NAME,
     description:
