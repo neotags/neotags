@@ -682,7 +682,7 @@ export interface TriageSpanOutcome {
   groupKeys?: string[];
   result?: { verdict: string; confidence: string; urgency: string; revision?: string };
   reason?: string;
-  /** The triage itself threw (Slack, the registry): an error span whatever the runs answered. */
+  /** The triage itself threw (Slack, the triage state): an error span whatever the runs answered. */
   error?: string;
   /** The context both runs got and the answer shown, as JSON; recorded only with captureContent. */
   input: string;
