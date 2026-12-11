@@ -27,7 +27,7 @@ import { setAgentVersions } from "./telemetry/spans.js";
 import { createRedis, RedisDedupe, RedisSessionLock } from "./state/redis.js";
 import { TriageService } from "./triage/service.js";
 import { o2Shortener } from "./triage/links.js";
-import { MemoryFiringStore, RedisFiringStore } from "./triage/firings.js";
+import { MemoryTriageState, RedisTriageState } from "./triage/state.js";
 import { triageSlack, type TriageWebApi } from "./triage/slack.js";
 import { HttpOnyxClient, type OnyxClient } from "./integrations/onyx.js";
 
@@ -250,7 +250,7 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
         cfg,
         runs,
         slack: triageSlack(slackEntry.app.client as unknown as TriageWebApi),
-        firings: redis ? new RedisFiringStore(redis, log) : new MemoryFiringStore(),
+        state: redis ? new RedisTriageState(redis, log) : new MemoryTriageState(),
         ...(bucket && { store: new S3ArtifactStore({ bucket }) }),
         ...(versions.triage && { version: versions.triage }),
         captureContent: cfg.telemetry.captureContent,

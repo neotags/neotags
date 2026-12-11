@@ -22,7 +22,7 @@ import {
 import { Ledger, type Evidence } from "./ledger.js";
 import { evidenceUrl, type Shortener } from "./links.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, type TriageOutput } from "./output.js";
-import { POSTING, type AlertThread, type BurstMember, type Snapshot, type FiringStore } from "./firings.js";
+import { POSTING, type AlertThread, type BurstMember, type Snapshot, type TriageState } from "./state.js";
 import {
   citedIds,
   citedIn,
@@ -111,7 +111,7 @@ export interface TriageOptions {
   runs: Pick<RunManager, "submit">;
   slack: TriageSlack;
   /** A firing's threads and who analyses it, across Pods: one triage per firing, its replies in every thread. */
-  firings: FiringStore;
+  state: TriageState;
   /** Run records and ratings, under triage/; without one they are only logged. */
   store?: ArtifactStore;
   /** Agent versions (skill packs) of the triage entry, kept with each record. */
@@ -295,7 +295,7 @@ function alertContext(e: AlertEvent): Record<string, unknown> {
 
 /**
  * Alert triage (docs/design/006-alert-triage.md, step 1). One triage per firing, however many channels the alert was
- * posted to: the first event of a firing claims it (FiringStore) and runs a first look, then the full triage; every
+ * posted to: the first event of a firing claims it (TriageState) and runs a first look, then the full triage; every
  * thread of the firing gets one reply that shows the same result, with the same rating buttons. Runs are read-only
  * agent runs of source `triage`, limited to the alert's org's MCP server.
  */
@@ -358,7 +358,7 @@ export class TriageService {
    */
   async onAlert(e: AlertEvent, via: EventVia = {}): Promise<void> {
     if (!this.o.cfg.triage.enabled) return;
-    await this.o.firings.markExact({ channel: e.channel, ts: e.ts });
+    await this.o.state.markExact({ channel: e.channel, ts: e.ts });
     const server = this.serverFor(e, via);
     if (server) await this.start(e, server, { burst: true });
   }
@@ -386,7 +386,7 @@ export class TriageService {
   private async fromText(m: AlertMessage, where: { baseUrl: string; org: string }, via: EventVia): Promise<void> {
     const x = this.o.cfg.triage.textAlerts;
     await sleep(x.graceSec * 1000);
-    if (await this.o.firings.isExact(m)) {
+    if (await this.o.state.isExact(m)) {
       this.o.log.info({ ...via, channel: m.channel, ts: m.ts, why: "its o2_alert metadata event arrived" }, "triage: post not read as text");
       return;
     }
@@ -399,7 +399,7 @@ export class TriageService {
   private async textEvent(m: AlertMessage, { baseUrl, org }: { baseUrl: string; org: string }): Promise<AlertEvent> {
     const fp = m.title.toLowerCase();
     const atUs = Math.round(Number(m.ts) * 1e6);
-    const first = await this.o.firings.firstSeen(`${baseUrl}|${org}|${fp}`, atUs, this.o.cfg.triage.textAlerts.windowMin * 60_000);
+    const first = await this.o.state.firstSeen(`${baseUrl}|${org}|${fp}`, atUs, this.o.cfg.triage.textAlerts.windowMin * 60_000);
     return {
       identity: "text",
       channel: m.channel,
@@ -455,7 +455,7 @@ export class TriageService {
     if (typeof server !== "string") return decline(server.why, `I don't triage alerts from ${e.baseUrl}, org ${e.org}.`);
     const firing = c.again ? `${firingKey(e)}#again:${c.ts}` : firingKey(e);
     this.o.log.info({ channel: c.channel, ts: c.threadTs, user: c.user, again: c.again, identity: e.identity, firing }, "triage requested");
-    const mine = (await this.o.firings.threads(firing)).find((x) => x.channel === c.channel && x.ts === c.threadTs);
+    const mine = (await this.o.state.threads(firing)).find((x) => x.channel === c.channel && x.ts === c.threadTs);
     if (mine?.reply === POSTING) return decline("being triaged", "I'm triaging this thread already.");
     if (mine?.reply) return decline("triaged already", "This thread is triaged already: see my reply above; `triage again` runs a new triage.");
     await this.start(e, server, run, firing);
@@ -529,7 +529,7 @@ export class TriageService {
       this.o.slack.notice(f.channel, f.threadTs, f.user, FOLLOW_UP_NOTICE[lang][key]).catch((err: unknown) => this.o.log.warn({ err, channel: f.channel }, "triage: notice not posted"));
     // What the thread shows now: its firing's latest snapshot says (a burst member that triaged itself after all shows
     // its own triage), else what the reply named when it was posted.
-    const shows = (await this.o.firings.snapshot(replied.firing))?.shows ?? { firing: replied.triage, record: replied.record };
+    const shows = (await this.o.state.snapshot(replied.firing))?.shows ?? { firing: replied.triage, record: replied.record };
     const root = messages.find((m) => m.ts === f.threadTs);
     const alert = root && parseAlertEvent({ type: "message_metadata_posted", channel_id: f.channel, message_ts: f.threadTs, metadata: root.metadata });
     // A reply posted before replies named their record: an O2 alert's record is its firing's.
@@ -540,9 +540,9 @@ export class TriageService {
       await say("noRecord");
       return true;
     }
-    let memory = await this.o.firings.memory(shows.firing);
+    let memory = await this.o.state.memory(shows.firing);
     if (!memory) {
-      const s = await this.o.firings.snapshot(shows.firing);
+      const s = await this.o.state.snapshot(shows.firing);
       if (s && s.seq < FINAL_SEQ) {
         await say("pending");
         return true;
@@ -564,7 +564,7 @@ export class TriageService {
     return true;
   }
 
-  /** A triage's memory from its run record, when the firing store no longer has it (a restart, past its TTL). */
+  /** A triage's memory from its run record, when the triage state no longer has it (a restart, past its TTL). */
   private async recalled(record: string): Promise<TriageMemory | undefined> {
     if (!this.o.store) return undefined;
     try {
@@ -634,9 +634,9 @@ export class TriageService {
     const answered = run && (run.record.state === "done" || run.record.state === "budget_exhausted") && run.answer.trim() ? run : undefined;
     if (answered) {
       // Merged into the memory as it is now: a follow-up that finished meanwhile may have added to it.
-      const latest = (await this.o.firings.memory(o.firing)) ?? memory;
+      const latest = (await this.o.state.memory(o.firing)) ?? memory;
       // Only its own entries: the ones before them are the memory it started from.
-      await this.o.firings.remember(o.firing, withFollowUp(latest, answered.ledger.entries().slice(memory.evidence.length), answered.ledger.folderMap()));
+      await this.o.state.remember(o.firing, withFollowUp(latest, answered.ledger.entries().slice(memory.evidence.length), answered.ledger.folderMap()));
     }
     const shown = answered
       ? renderFollowUp({
@@ -679,16 +679,16 @@ export class TriageService {
    */
   private async start(e: AlertEvent, server: string, run: RunOptions = {}, firing = firingKey(e)): Promise<void> {
     const thread = { channel: e.channel, ts: e.ts };
-    await this.o.firings.join(firing, thread);
+    await this.o.state.join(firing, thread);
     const ctx = { channel: e.channel, ts: e.ts, firing };
-    if (await this.o.firings.claim(firing)) {
+    if (await this.o.state.claim(firing)) {
       const b = this.o.cfg.triage.burst;
       const member = { firing, channel: e.channel, groupKey: e.groupKey, labels: e.groupLabels };
-      const leader = run.burst && b.enabled ? await this.o.firings.joinBurst(burstKey(e), member, b.windowSec * 1000) : firing;
+      const leader = run.burst && b.enabled ? await this.o.state.joinBurst(burstKey(e), member, b.windowSec * 1000) : firing;
       if (leader !== firing) {
         this.o.log.info({ ...ctx, alert: e.alertName, leader }, "triage: firing joined a burst");
         // Before anything else: a thread of this firing in another channel (catchUp) shows it, not "looking into".
-        await this.o.firings.publish(firing, { seq: 0, rendered: renderGrouped(undefined, undefined, this.langOf(e.channel)), shows: leaderTriage(e, leader) });
+        await this.o.state.publish(firing, { seq: 0, rendered: renderGrouped(undefined, undefined, this.langOf(e.channel)), shows: leaderTriage(e, leader) });
         this.background(this.member(e, firing, leader, server), ctx);
         return;
       }
@@ -709,13 +709,13 @@ export class TriageService {
    */
   private async member(e: AlertEvent, firing: string, leader: string, server: string): Promise<void> {
     const lang = this.langOf(e.channel);
-    const b = await this.o.firings.burst(leader);
+    const b = await this.o.state.burst(leader);
     // The other group keys: a re-fire of a group already in the burst counts none.
     if (b.gathered) return this.show(firing, leaderTriage(e, leader), 1, renderGrouped(new Set(b.members.map((m) => m.groupKey)).size - 1, b.link, lang));
     // One check, once the leader must have gathered, outside the triages drain() waits for: a Pod shutting down
     // doesn't wait out the window for it, and skips it.
     const check = async () => {
-      if (this.stopping || (await this.o.firings.burst(leader)).gathered) return;
+      if (this.stopping || (await this.o.state.burst(leader)).gathered) return;
       this.o.log.warn({ channel: e.channel, ts: e.ts, firing, leader }, "triage: burst never gathered; triaging the firing alone");
       await this.triage(e, firing, server, {});
     };
@@ -733,26 +733,26 @@ export class TriageService {
     const end = started + windowSec * 1000;
     let seen = -1;
     for (;;) {
-      const n = (await this.o.firings.burst(firing)).members.length;
+      const n = (await this.o.state.burst(firing)).members.length;
       if (n === seen || Date.now() >= end) break;
       seen = n;
       await sleep(Math.min(quietSec * 1000, end - Date.now()));
     }
-    const mine = (await this.o.firings.threads(firing)).find((t) => t.channel === e.channel && t.ts === e.ts);
+    const mine = (await this.o.state.threads(firing)).find((t) => t.channel === e.channel && t.ts === e.ts);
     const linkTs = mine?.reply && mine.reply !== POSTING ? mine.reply : e.ts;
     const link = await this.o.slack.permalink(e.channel, linkTs).catch((err: unknown) => {
       this.o.log.warn({ err, firing, channel: e.channel, ts: linkTs }, "triage: link not read");
       return undefined;
     });
-    await this.o.firings.gathered(firing, link);
-    const { members } = await this.o.firings.burst(firing);
+    await this.o.state.gathered(firing, link);
+    const { members } = await this.o.state.burst(firing);
     const others = new Set([e.groupKey, ...members.map((m) => m.groupKey)]).size - 1;
     this.o.log.info({ channel: e.channel, ts: e.ts, firing, groups: others + 1, waitedMs: Date.now() - started }, "triage: burst gathered");
     // Each member's short reply shows this triage: a follow-up there is answered with it.
     const leads: TriageRef = { firing, record: recordKey(e, firing) };
     const post = async (m: BurstMember) => {
       // Past the placeholder, the member showed its own reply, or triages itself (it found no mark in time): leave it.
-      if (((await this.o.firings.snapshot(m.firing))?.seq ?? 0) >= 1) return;
+      if (((await this.o.state.snapshot(m.firing))?.seq ?? 0) >= 1) return;
       await this.show(m.firing, leads, 1, renderGrouped(others, link, this.langOf(m.channel)));
     };
     const replies = members.filter((m) => m.firing !== firing).map(post);
@@ -761,7 +761,7 @@ export class TriageService {
 
   /** The groups a burst's reply names: the leader's, then each member's, one per group key; its labels, else its key. */
   private async groupsOf(e: AlertEvent, firing: string): Promise<{ groupKey: string; labels: Record<string, string> }[]> {
-    const all = [{ groupKey: e.groupKey, labels: e.groupLabels }, ...(await this.o.firings.burst(firing)).members];
+    const all = [{ groupKey: e.groupKey, labels: e.groupLabels }, ...(await this.o.state.burst(firing)).members];
     return [...new Map(all.map((g) => [g.groupKey, { groupKey: g.groupKey, labels: Object.keys(g.labels).length ? g.labels : { group_key: g.groupKey } }])).values()];
   }
 
@@ -771,10 +771,10 @@ export class TriageService {
    * whose post failed is unclaimed again, so the next fan-out tries it again.
    */
   private async fanOut(firing: string, s: Snapshot): Promise<void> {
-    for (const t of await this.o.firings.threads(firing)) {
+    for (const t of await this.o.state.threads(firing)) {
       if (t.reply === POSTING) continue;
       if (t.reply) await this.update(firing, t, t.reply, s.rendered, replyMetadata(firing, s));
-      else if (await this.o.firings.claimReply(firing, t)) await this.post(firing, t, s);
+      else if (await this.o.state.claimReply(firing, t)) await this.post(firing, t, s);
     }
   }
 
@@ -785,12 +785,12 @@ export class TriageService {
   private async post(firing: string, t: AlertThread, s: Snapshot): Promise<string | undefined> {
     try {
       const replyTs = await this.o.slack.reply(t.channel, t.ts, s.rendered, replyMetadata(firing, s));
-      await this.o.firings.setReply(firing, t, replyTs);
+      await this.o.state.setReply(firing, t, replyTs);
       this.o.log.info({ firing, channel: t.channel, ts: t.ts, replyTs }, "triage: reply posted");
       return replyTs;
     } catch (err) {
       this.o.log.warn({ err, firing, channel: t.channel, ts: t.ts }, "triage: reply not posted");
-      await this.o.firings.releaseReply(firing, t);
+      await this.o.state.releaseReply(firing, t);
       return undefined;
     }
   }
@@ -801,12 +801,12 @@ export class TriageService {
    * snapshot once updated (the triage may have published while this reply was being posted or updated).
    */
   private async catchUp(firing: string, thread: AlertThread): Promise<void> {
-    if (!(await this.o.firings.claimReply(firing, thread))) return;
-    let shown = (await this.o.firings.snapshot(firing)) ?? { seq: 0, rendered: renderPending(this.langOf(thread.channel)) };
+    if (!(await this.o.state.claimReply(firing, thread))) return;
+    let shown = (await this.o.state.snapshot(firing)) ?? { seq: 0, rendered: renderPending(this.langOf(thread.channel)) };
     const replyTs = await this.post(firing, thread, shown);
     if (!replyTs) return;
     for (;;) {
-      const latest = await this.o.firings.snapshot(firing);
+      const latest = await this.o.state.snapshot(firing);
       if (!latest || latest.seq <= shown.seq) return;
       shown = latest;
       await this.update(firing, thread, replyTs, shown.rendered, replyMetadata(firing, shown));
@@ -816,7 +816,7 @@ export class TriageService {
   /** Publishes and fans out what the firing's threads show: `shows` is the triage it is (a burst member's: its leader's). */
   private async show(firing: string, shows: TriageRef, seq: number, rendered: Rendered): Promise<void> {
     const s = { seq, rendered, shows };
-    await this.o.firings.publish(firing, s);
+    await this.o.state.publish(firing, s);
     await this.fanOut(firing, s);
   }
 
@@ -885,7 +885,7 @@ export class TriageService {
 
       // The full run is the last to see the burst: from here the alert's next firings lead a burst of their own,
       // instead of being named in a reply no run looked at.
-      if (burst) await this.o.firings.closeBurst(burstKey(e), firing);
+      if (burst) await this.o.state.closeBurst(burstKey(e), firing);
       groups = await groupsNow();
       const fullContext = contextFor(groups);
       end.input = JSON.stringify(fullContext);
@@ -921,11 +921,11 @@ export class TriageService {
         end.result = { verdict: shown.verdict, confidence: shown.confidence, urgency: shown.urgency, ...(fullOut?.revision && { revision: fullOut.revision }) };
       }
       // Before the final reply: a follow-up to it finds the memory.
-      await this.o.firings.remember(firing, memoryOf(key, { alert: e, phases, groups }));
+      await this.o.state.remember(firing, memoryOf(key, { alert: e, phases, groups }));
       await this.show(firing, own, FINAL_SEQ, final);
       triageEvent(span, "reply.final", { "neotags.triage.outcome": end.outcome });
 
-      const all = await this.o.firings.threads(firing);
+      const all = await this.o.state.threads(firing);
       threads = all.length;
       const traceId = spanTraceId(span);
       await this.save(`${key}/run.json`, {

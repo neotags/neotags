@@ -102,7 +102,9 @@ Pick up when: touching the files involved for another reason.
 
 - [x] `src/tools/` -> `src/integrations/` (slack, onyx, extract, redact); `skillpacks.ts` moves to its own `src/skillpacks/`,
       not under `src/runs/`: routines (step packs) and the sandbox guard use it too.
-- [x] `TriageRegistry` -> `FiringStore` (`src/triage/registry.ts` -> `firings.ts`).
+- [x] `TriageRegistry` -> `TriageState` (`src/triage/registry.ts` -> `state.ts`), with `MemoryTriageState` and
+      `RedisTriageState`. Not `FiringStore`: besides per-firing state it holds claims between Pods, burst windows and
+      de-duplication marks keyed by message or title, and it matches `src/state/` and design 004 "shared state".
 - [x] `src/routines/outbox.ts` -> `src/routines/delivery.ts`, not `targets.ts`: the file holds the whole Outbox contract
       (targets, contexts, `DeliveryError`).
 

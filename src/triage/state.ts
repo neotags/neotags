@@ -49,7 +49,7 @@ export interface BurstState {
  * The threads of each firing (one alert can post to several channels) and who analyses it: one Pod claims the
  * firing and runs the triage once; every thread gets the same replies. Redis across Pods, this Pod's memory without.
  */
-export interface FiringStore {
+export interface TriageState {
   /** Adds a thread to the firing (idempotent). */
   join(firing: string, thread: AlertThread): Promise<void>;
   /** True for the one caller that is to run this firing's triage. */
@@ -103,8 +103,8 @@ interface Entry {
   expires: number;
 }
 
-/** This Pod's firing store: one replica, tests, and the fallback while Redis fails. */
-export class MemoryFiringStore implements FiringStore {
+/** This Pod's triage state: one replica, tests, and the fallback while Redis fails. */
+export class MemoryTriageState implements TriageState {
   private firings = new Map<string, Entry>();
   private exact = new Map<string, number>();
   private seen = new Map<string, { atUs: number; expires: number }>();
@@ -241,7 +241,7 @@ redis.call("pexpire", members, ARGV[4])
 return leader`;
 
 /**
- * The firing store on Redis: `triage:claim:<firing>` (SET NX), `triage:threads:<firing>` and `triage:replies:<firing>`
+ * Triage state on Redis: `triage:claim:<firing>` (SET NX), `triage:threads:<firing>` and `triage:replies:<firing>`
  * (hashes by `<channel>/<ts>`; a reply is claimed with HSETNX), `triage:snapshot:<firing>` and `triage:memory:<firing>`,
  * all expiring after FIRING_TTL_MS; `triage:exact:<channel>/<ts>` (EXACT_TTL_MS) and `triage:seen:<key>` (SET NX,
  * the window). A burst: `triage:burst-lead:<key>` (SET NX, the window; deleted early by closeBurst) names its
@@ -249,15 +249,15 @@ return leader`;
  * link, or empty) expire after FIRING_TTL_MS. While Redis fails, this Pod's own store answers: a firing may then
  * be analysed twice, never not at all.
  */
-export class RedisFiringStore implements FiringStore {
-  private local: MemoryFiringStore;
+export class RedisTriageState implements TriageState {
+  private local: MemoryTriageState;
 
   constructor(
     private client: Redis,
     private log: Pick<Logger, "warn">,
     private ttlMs = FIRING_TTL_MS,
   ) {
-    this.local = new MemoryFiringStore(ttlMs);
+    this.local = new MemoryTriageState(ttlMs);
   }
 
   /** The client's commandTimeout (createRedis) bounds each command; a failure falls back to this Pod's store. */

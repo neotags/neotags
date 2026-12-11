@@ -347,7 +347,7 @@ What step 1 implements, and where it differs from §2 to §7:
   ephemeral line instead, in the channel's language, pointing to `triage again`. Mentions reach triage through the
   router's `triage` and `triage-followup` routes (SRE-114): in a triaged thread a question is a follow-up, and a request
   for another route ("record this", a KB question) reaches that route.
-- **One triage per firing, every thread** (`src/triage/firings.ts`): an alert with several Slack destinations
+- **One triage per firing, every thread** (`src/triage/state.ts`): an alert with several Slack destinations
   posts the same firing to several channels. Each post's thread joins the firing; the first event claims it, and
   that Pod runs the triage once and posts or updates the reply in every thread that has joined. A thread whose
   event reaches another Pod, or arrives later, posts the current state itself and keeps its reply up to date until

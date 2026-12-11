@@ -22,7 +22,7 @@ export interface FollowUp {
 /**
  * What a follow-up run is told of the triage it follows: the alert, the answer the reply shows (`detail` included)
  * and the evidence that answer rests on, each entry with the query that ran and the start of its output. Kept in the
- * firing store when the triage ends, and rebuilt from the run record when the store has lost it.
+ * triage state when the triage ends, and rebuilt from the run record when the state has lost it.
  */
 export interface TriageMemory {
   v: 1;
