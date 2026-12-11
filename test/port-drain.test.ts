@@ -1,7 +1,7 @@
 import { Agent, request, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { createPortServer, type PortServer } from "../src/gateway/http.js";
+import { createPortServer, type PortServer } from "../src/entries/http.js";
 
 const servers: PortServer[] = [];
 const agents: Agent[] = [];

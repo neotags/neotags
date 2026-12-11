@@ -24,7 +24,7 @@ export interface SlackDeps {
 }
 
 /**
- * Alert triage's entry points (src/triage/service.ts); read on each event, since triage starts after the gateway. The
+ * Alert triage's entry points (src/triage/service.ts); read on each event, since triage starts after the entry. The
  * gateway calls the alert and rating ones; mentions reach `onCommand` and `onFollowUp` through the router's triage routes.
  */
 export interface TriageHooks {

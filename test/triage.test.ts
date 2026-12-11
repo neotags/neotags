@@ -76,7 +76,7 @@ describe("parseAlertEvent", () => {
     expect(parseAlertEvent(null)).toBeUndefined();
   });
 
-  // A post that fails the schema is dropped; the gateway logs why, so a lost triage is never silent.
+  // A post that fails the schema is dropped; the Slack entry logs why, so a lost triage is never silent.
   it("says why an o2_alert event isn't read, and nothing for other apps' metadata", () => {
     expect(alertEventIssue(slackEvent(payload()))).toBeUndefined();
     expect(alertEventIssue(slackEvent(payload({ status: "pending", org: "../etc" })))).toMatch(/^org: .+; status: .+$/);

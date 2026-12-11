@@ -52,12 +52,12 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if and .Values.config.o2Gateway .Values.config.o2Gateway.enabled -}}true{{- end -}}
 {{- end }}
 
-{{/* config.jobsApi.enabled: routines' internal API, on the O2 gateway's port. */}}
+{{/* config.jobsApi.enabled: routines' internal API, on the O2 entry's port. */}}
 {{- define "neotags.jobsApiEnabled" -}}
 {{- if and .Values.config.jobsApi .Values.config.jobsApi.enabled -}}true{{- end -}}
 {{- end }}
 
-{{/* The in-cluster agent port (o2Gateway.port) is open: the O2 gateway, the internal API, or both. Agent runs drain on it. */}}
+{{/* The in-cluster agent port (o2Gateway.port) is open: the O2 entry, the internal API, or both. Agent runs drain on it. */}}
 {{- define "neotags.port3001Enabled" -}}
 {{- if or (include "neotags.o2Enabled" .) (include "neotags.jobsApiEnabled" .) -}}true{{- end -}}
 {{- end }}
@@ -71,7 +71,7 @@ runs and hold their Slack task until the run answers, so shutdown drains for age
 {{- range $name, $_ := (.Values.config.routes | default dict) -}}{{- if not (has $name $builtin) -}}true{{- end -}}{{- end -}}
 {{- end }}
 
-{{/* Agent runs start: the O2 gateway, the internal API or an agent route. */}}
+{{/* Agent runs start: the O2 entry, the internal API or an agent route. */}}
 {{- define "neotags.agentRuns" -}}
 {{- if or (include "neotags.port3001Enabled" .) (include "neotags.agentRoutes" .) -}}true{{- end -}}
 {{- end }}
@@ -111,7 +111,7 @@ moose-job. The NetworkPolicy lets Pods with it in; nothing else in the namespace
 {{- end }}
 
 {{/*
-terminationGracePeriodSeconds: the value, else with agent runs (O2 gateway, internal API or an agent route) the drain
+terminationGracePeriodSeconds: the value, else with agent runs (O2 entry, internal API or an agent route) the drain
 plus 20 s (the process still closes the agent port and MCP and flushes traces after it; 660 with the defaults), else 30.
 */}}
 {{- define "neotags.grace" -}}

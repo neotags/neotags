@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Redis } from "ioredis";
 import { afterAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config/index.js";
-import { sharedStateErrors } from "../src/gateway/metrics.js";
+import { sharedStateErrors } from "../src/entries/metrics.js";
 import { RunManager, type RunHandle, type RunManagerOptions, type SessionLock } from "../src/runs/manager.js";
 import type { AgentRunner, RunContext, RunInput, RunOutcome } from "../src/runs/types.js";
 import { createRedis, RedisDedupe, RedisSessionLock, SESSION_LOCK_RENEW_MS, SESSION_LOCK_TTL_MS } from "../src/state/redis.js";

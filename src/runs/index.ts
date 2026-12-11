@@ -45,7 +45,7 @@ export function jobOnlyPacks(cfg: Pick<Config, "agent" | "routines" | "routes">)
   return [...new Set(Object.values(cfg.routines).flatMap((r) => r.packs))].filter((p) => !shared.has(p));
 }
 
-/** The run manager with the pi-agent-core runner, from config. Entries (O2 gateway, Slack) submit to it. */
+/** The run manager with the pi-agent-core runner, from config. Entries (O2 entry, Slack) submit to it. */
 export function createRunManager(
   cfg: Config,
   deps: {

@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { createGateway } from "../src/agent/models.js";
 import { loadConfig } from "../src/config/index.js";
-import { createO2Gateway } from "../src/gateway/o2.js";
+import { createO2Entry } from "../src/entries/o2.js";
 import { startMcp, type McpHub } from "../src/mcp/index.js";
 import { createRunManager } from "../src/runs/index.js";
 import { PiAgentRunner } from "../src/runs/pi-runner.js";
@@ -353,7 +353,7 @@ describe("O2 entry as the user, end to end", () => {
     Object.assign(gateway.models, { streamSimple: stream });
     const index = new SkillPackIndex();
     const runs = createRunManager(cfg, { gateway, index, log, mcp });
-    const g = createO2Gateway({ cfg: cfg.o2Gateway, key: KEY, runs, log });
+    const g = createO2Entry({ cfg: cfg.o2Gateway, key: KEY, runs, log });
     await g.listen(0, "127.0.0.1");
     cleanup.push(async () => {
       g.stopAccepting();

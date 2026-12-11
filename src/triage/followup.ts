@@ -6,7 +6,7 @@ import type { Lang } from "./render.js";
 import type { PhaseRecord } from "./service.js";
 import { messageText, type SlackMessageLike } from "./slack.js";
 
-/** `@bot <anything but a triage command>` in a thread with a triage (src/gateway/slack.ts). */
+/** `@bot <anything but a triage command>` in a thread with a triage (src/entries/slack.ts). */
 export interface FollowUp {
   channel: string;
   threadTs: string;

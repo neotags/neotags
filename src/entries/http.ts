@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Logger } from "pino";
 
-// The in-cluster HTTP port (o2Gateway.port): one server, routed by path prefix to the O2 gateway (/o2_agent/) and the
+// The in-cluster HTTP port (o2Gateway.port): one server, routed by path prefix to the O2 entry (/o2_agent/) and the
 // internal API (/internal/v1/). Each route checks its own key and answers its own errors. /healthz and /metrics need
 // no key: the port is in-cluster only, behind a NetworkPolicy.
 

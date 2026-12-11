@@ -87,7 +87,7 @@ O2. A posting system that copies the `o2_alert` object onto its posts (O2's webh
 Prerequisite: the production bot holds the app's Socket Mode connection (one app, one connection), and alert
 channels invite the bot.
 
-Adds: `src/inbox/` (event types, Slack metadata source, dedupe), `src/gateway/slack.ts` (the two metadata events,
+Adds: `src/inbox/` (event types, Slack metadata source, dedupe), `src/entries/slack.ts` (the two metadata events,
 `reaction_added`, `reaction_removed`), config `triage.channels`, manifest changes.
 
 ## 3. Grouping, in code
@@ -251,7 +251,7 @@ counts), an event `neotags.feedback` on the run's trace, and a log line for dash
 ephemeral "recorded". An export script turns rated runs into eval cases: the facts pack and alert as input, the
 verdict and rating as labels, and the reason as the rubric hint.
 
-Adds: the `triage:rate` action and modal in `src/gateway/slack.ts`, `src/triage/feedback.ts`, scopes
+Adds: the `triage:rate` action and modal in `src/entries/slack.ts`, `src/triage/feedback.ts`, scopes
 `reactions:read`, the export script.
 
 ## 8. Safety and budgets
@@ -288,7 +288,7 @@ Each step ships behind `triage.enabled` and `triage.channels`, first on staging.
 
 What step 1 implements, and where it differs from §2 to §7:
 
-- **Entry** (`src/triage/event.ts`, `src/gateway/slack.ts`): the two metadata events, parsed with a strict schema
+- **Entry** (`src/triage/event.ts`, `src/entries/slack.ts`): the two metadata events, parsed with a strict schema
   (payload `v: 1`); a malformed payload or another event type is dropped. Only a firing's posts (`status: firing`,
   not an edit, `refire_count: 0`) in `triage.channels` count, from an O2 platform in `triage.platforms` (matched on
   the payload's `base_url`) and an org listed for it; that org's MCP server is the run's only one. One bot can
@@ -305,7 +305,7 @@ What step 1 implements, and where it differs from §2 to §7:
   (`RESOLVED`, `[ok]`, `已恢复`, a resolved status line) are skipped. The run gets the message and a note that the
   rule id and onset are unknown; the reply's footer says "identified from the message text". The run record is
   `triage/<day>/text-<hash>/`.
-- **On request** (`TriageService.onCommand`, `src/gateway/slack.ts`): `@bot triage` (also `triage this`, `triage
+- **On request** (`TriageService.onCommand`, `src/entries/slack.ts`): `@bot triage` (also `triage this`, `triage
   it`, each with `again`; nothing longer, so a question about an alert stays a question) in a thread of a triage
   channel, from a user the Slack allowlists admit. The bot reads the thread's first message with
   `include_all_metadata`: its `o2_alert` metadata gives the exact firing; a bot post that links to a listed

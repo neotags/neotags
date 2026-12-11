@@ -7,7 +7,7 @@
 {{- fail (printf "terminationGracePeriodSeconds (%s) must be at least config.agent.drainSec + 15 (%.0f) so agent runs can finish on shutdown" $grace $need) -}}
 {{- end -}}
 {{- if and $port (ne .Values.service.type "ClusterIP") -}}
-{{- fail (printf "service.type %s would expose the agent port (O2 gateway, internal API) outside the cluster; it is in-cluster only (use the Ingress for Slack)" .Values.service.type) -}}
+{{- fail (printf "service.type %s would expose the agent port (O2 entry, internal API) outside the cluster; it is in-cluster only (use the Ingress for Slack)" .Values.service.type) -}}
 {{- end -}}
 {{- if and (gt (int .Values.replicaCount) 1) (not .Values.config.redis) -}}
 {{- fail "replicaCount > 1 needs config.redis (urlFromEnv): without it Slack event dedupe and session locks are per Pod, so a retried event or a second mention in a thread can run twice" -}}
@@ -129,7 +129,7 @@ spec:
             - name: http
               containerPort: {{ .Values.config.slack.port }}
             {{- if $port }}
-            # The O2 gateway and the internal API (one port; the name is kept from when it was only O2's).
+            # The O2 entry and the internal API (one port; the name is kept from when it was only O2's).
             - name: o2
               containerPort: {{ include "neotags.o2Port" . }}
             {{- end }}

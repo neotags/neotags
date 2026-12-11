@@ -2,7 +2,7 @@
 
 Status: **v5** · Date: 2026-11-12 (v2: upstream o2-ai paths and error body, no turn-id header, user email optional; v3: the gateway's choices, §6; v4: `x-o2-user-token` and querying as the user, §1, §2, §7; v5: the token's lifetime bounds the run, HTTP errors are O2's answer, the run lists tools itself, §2, §7)
 
-The OpenObserve (O2) enterprise AI assistant panel can be pointed at an external agent. O2 forwards each chat turn to `POST {O2_AGENT_URL}/o2_agent/{agent}/query/stream` and pipes the agent's `text/event-stream` response **byte for byte** to the browser, so this document is the contract between the neotags O2 gateway (`src/gateway/o2.ts`) and the O2 web panel.
+The OpenObserve (O2) enterprise AI assistant panel can be pointed at an external agent. O2 forwards each chat turn to `POST {O2_AGENT_URL}/o2_agent/{agent}/query/stream` and pipes the agent's `text/event-stream` response **byte for byte** to the browser, so this document is the contract between the neotags O2 entry (`src/entries/o2.ts`) and the O2 web panel.
 
 It was derived from the O2 sources (`web/src/components/O2AIChat.reducer.ts`, `O2AIChat.framing.ts`, `O2AIChat.navigation.ts`, `O2AIChat.toolcall.ts`, `web/src/composables/useAiChat.ts`, `useChatStream.ts`, `src/api/management/src/request/ai/chat.rs`) and checked by feeding the fixtures in `test/fixtures/o2/` through the panel's reducer. `test/o2-fixtures.test.ts` checks the fixtures against the rules below; gateway tests should reuse the fixtures.
 
@@ -152,7 +152,7 @@ Both require `x-o2-agent-key` and use the §2 error body. Upstream does not pin 
 
 ## 6. How neotags fills the contract
 
-Choices the contract left to the gateway (`src/gateway/o2.ts`, `o2-stream.ts`, `o2-events.ts`):
+Choices the contract left to the gateway (`src/entries/o2.ts`, `o2-stream.ts`, `o2-events.ts`):
 
 - **Title.** Written by code from the question (redacted, at most 60 characters), so it is also the first byte. No LLM call.
 - **Text.** Only the final answer streams: an investigation turn's text is either commentary before tool calls or a draft the final turn rewrites. So `message_delta` usually follows the last `tool_result`.

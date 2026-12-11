@@ -1,4 +1,4 @@
-import { panelTool, sqlCallArgs, type SqlCallArgs } from "../gateway/o2-events.js";
+import { panelTool, sqlCallArgs, type SqlCallArgs } from "../entries/o2-events.js";
 import { splitToolName } from "../guardrails/tools.js";
 
 /** One query a triage run made, numbered in call order: what the answer cites as [E<n>]. */

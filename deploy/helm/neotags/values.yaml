@@ -157,7 +157,7 @@ serviceAccount:
 service:
   type: ClusterIP
   port: 80
-  o2Port: ""         # the O2 gateway's Service port; empty: config.o2Gateway.port. In-cluster only, never on the Ingress
+  o2Port: ""         # the O2 entry's Service port; empty: config.o2Gateway.port. In-cluster only, never on the Ingress
 
 # Ingress NetworkPolicy for the Pod (off: the cluster's own policies apply). Only the listed peers reach each port.
 networkPolicy:
@@ -165,14 +165,14 @@ networkPolicy:
   # Peers of the Slack port (also the health probes), e.g. the ingress controller:
   # [{ namespaceSelector: {...}, podSelector: {...} }]. Required when enabled: an empty list would block Slack events.
   slack: []
-  o2Gateway:         # peers of the O2 gateway port: OpenObserve
+  o2Gateway:         # peers of the O2 entry port: OpenObserve
     - namespaceSelector:
         matchLabels: { kubernetes.io/metadata.name: openobserve }
   # More peers of the internal API (config.jobsApi), next to the routines' Pods of this namespace that the chart
   # always lets in (app.kubernetes.io/component: <bot name>-job).
   jobsApi: []
   # Peers that scrape GET /metrics on the agent port, e.g. the metrics agent's namespace and Pods. Empty: none. A
-  # NetworkPolicy cannot tell paths apart, so they also reach the O2 gateway and internal API, which check their keys.
+  # NetworkPolicy cannot tell paths apart, so they also reach the O2 entry and internal API, which check their keys.
   metrics: []
   # Egress of the Pod, one list for all its containers (a NetworkPolicy cannot tell containers apart): the executor's
   # sandboxes reach only their declared hosts through its proxy, and that proxy's own reach is what this allows.

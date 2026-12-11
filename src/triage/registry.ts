@@ -1,6 +1,6 @@
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
-import { sharedStateErrors } from "../gateway/metrics.js";
+import { sharedStateErrors } from "../entries/metrics.js";
 import type { TriageMemory } from "./followup.js";
 import type { Rendered } from "./render.js";
 

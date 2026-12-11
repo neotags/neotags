@@ -3,9 +3,9 @@ import type { AddressInfo } from "node:net";
 import type { Logger } from "pino";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config/index.js";
-import { createPortServer, type PortServer, type Route } from "../src/gateway/http.js";
-import { createInternalApi } from "../src/gateway/internal.js";
-import { createO2Gateway } from "../src/gateway/o2.js";
+import { createPortServer, type PortServer, type Route } from "../src/entries/http.js";
+import { createInternalApi } from "../src/entries/internal.js";
+import { createO2Entry } from "../src/entries/o2.js";
 import { createJobRunner } from "../src/runs/job.js";
 import { RunManager } from "../src/runs/manager.js";
 import type { AgentRunner, RunContext, RunInput, RunOutcome } from "../src/runs/types.js";
@@ -68,7 +68,7 @@ async function serve(o: { o2?: boolean; available?: () => boolean } = {}) {
     abortGraceMs: 200,
   });
   const routes: Record<string, Route> = {};
-  if (cfg.o2Gateway.enabled) routes["/o2_agent/"] = createO2Gateway({ cfg: cfg.o2Gateway, key: cfg.secrets.o2AgentKey!, runs, log }).route;
+  if (cfg.o2Gateway.enabled) routes["/o2_agent/"] = createO2Entry({ cfg: cfg.o2Gateway, key: cfg.secrets.o2AgentKey!, runs, log }).route;
   const jobs = createJobRunner({ cfg, runs, modelAvailable: o.available ?? (() => true) });
   routes["/internal/"] = createInternalApi({ keys: cfg.secrets.jobKeys!, jobs, log }).route;
   const server = createPortServer({ routes, log, name: "test" });
@@ -129,7 +129,7 @@ describe("internal API: /internal/v1/runs", () => {
     expect((await res).status).toBe(200);
   });
 
-  it("does not let the job key into the O2 gateway", async () => {
+  it("does not let the job key into the O2 entry", async () => {
     const { url } = await serve();
     const r = await fetch(`${url}/o2_agent/o2/query/stream`, {
       method: "POST",
@@ -195,7 +195,7 @@ describe("internal API: /internal/v1/runs", () => {
     await until(() => pending[0]!.ctx.signal.aborted);
   });
 
-  it("serves the internal API with the O2 gateway off, and nothing under /o2_agent/", async () => {
+  it("serves the internal API with the O2 entry off, and nothing under /o2_agent/", async () => {
     const { url, pending } = await serve({ o2: false });
     expect((await fetch(`${url}/healthz`)).status).toBe(200);
     const o2 = await fetch(`${url}/o2_agent/o2/query/stream`, { method: "POST", headers: { "x-o2-agent-key": O2_KEY }, body: "{}" });

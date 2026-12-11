@@ -13,7 +13,7 @@ import { O2Turn } from "./o2-stream.js";
 // The OpenObserve assistant entry: docs/design/002-o2-gateway-contract.md. O2 forwards each chat turn and pipes the
 // SSE answer to the panel byte for byte; everything here is shaped by what the panel and O2's client expect.
 
-export interface O2GatewayOptions {
+export interface O2EntryOptions {
   cfg: Config["o2Gateway"];
   /** x-o2-agent-key. */
   key: string;
@@ -149,7 +149,7 @@ export function orgNotes(org: string | undefined, orgs: Record<string, string>, 
  * (SSE), `POST /o2_agent/sessions/{id}/cancel`, `POST /o2_agent/feedback`. `route` serves `/o2_agent/` on a shared
  * port server; the rest is a server of its own with only this route.
  */
-export function createO2Gateway(o: O2GatewayOptions) {
+export function createO2Entry(o: O2EntryOptions) {
   const { cfg, log } = o;
 
   async function query(req: IncomingMessage, res: ServerResponse, agent: string): Promise<void> {
@@ -307,4 +307,4 @@ export function createO2Gateway(o: O2GatewayOptions) {
   return { ...createPortServer({ routes: { "/o2_agent/": route }, log, name: "o2 gateway" }), route };
 }
 
-export type O2Gateway = ReturnType<typeof createO2Gateway>;
+export type O2Entry = ReturnType<typeof createO2Entry>;

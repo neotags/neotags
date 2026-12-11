@@ -2,8 +2,8 @@ import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trac
 import { describe, expect, it } from "vitest";
 import { MemoryArtifactStore, PreconditionError } from "../src/artifacts/index.js";
 import { loadConfig } from "../src/config/index.js";
-import { createInternalApi } from "../src/gateway/internal.js";
-import { createPortServer } from "../src/gateway/http.js";
+import { createInternalApi } from "../src/entries/internal.js";
+import { createPortServer } from "../src/entries/http.js";
 import { classifyInput } from "../src/routines/engine.js";
 import { acquireLease, LEASE_TIMING, type LeaseTiming } from "../src/routines/lease.js";
 import type { Outbox } from "../src/routines/outbox.js";

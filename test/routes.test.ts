@@ -125,7 +125,7 @@ describe("routing in a triage channel's thread", () => {
     expect(s.system()).not.toMatch(/triage-followup/);
   });
 
-  it("lets a failing triage hook fail the task, for the gateway to report and retry", async () => {
+  it("lets a failing triage hook fail the task, for the Slack entry to report and retry", async () => {
     const s = setup({ messages: [alertRoot, triageReply()], llm: ['{"route":"triage-followup"}'] });
     s.hooks.onFollowUp.mockRejectedValueOnce(new Error("redis down"));
     await expect(s.router.handle(s.task("why?"))).rejects.toThrow(/redis down/);

@@ -1,7 +1,7 @@
 import { Redis } from "ioredis";
 import type { Logger } from "pino";
-import { sharedStateErrors, type SharedStateOp } from "../gateway/metrics.js";
-import { Dedupe, type EventDedupe } from "../gateway/dedupe.js";
+import { sharedStateErrors, type SharedStateOp } from "../entries/metrics.js";
+import { Dedupe, type EventDedupe } from "../entries/dedupe.js";
 import type { SessionLock } from "../runs/manager.js";
 
 // Shared state across replicas (docs/design/004-shared-state.md). Every call fails within OP_TIMEOUT_MS when Redis

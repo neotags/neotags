@@ -31,9 +31,9 @@ src/routines/           schedule.ts: CronJob schedules, time zones, periods (cro
 src/outbox/             the Outbox (docs/design/003 §8): delivers one target of a period from its bundle, every step recorded in delivered.json (Slack: message then thread files; Confluence: parent check, month folder, page, attachments), owner failure notices, a `deliver <sink>` span per target
 src/artifacts/          ArtifactStore (get, put/delete with If-Match / If-None-Match, list): S3 (default credential chain) and in-memory
 src/config/             YAML (NEOTAGS_CONFIG) + env secrets, validated with zod; routines.ts: routines and outbox schema and cross-checks
-src/gateway/            Slack Events gateway (Bolt, HTTP), mention stripping, event dedupe; http.ts: the :3001 server, routed by path prefix; o2.ts: OpenObserve assistant entry (/o2_agent/, SSE, docs/design/002), o2-stream.ts: RunObserver -> panel events; internal.ts: internal API for routines (/internal/v1/runs, /internal/v1/routines/{name}/fire and /periods/{period}, Bearer keys per caller, docs/design/003); metrics.ts: GET /metrics (003 §9)
+src/entries/            Slack Events entry (Bolt, HTTP), mention stripping, event dedupe; http.ts: the :3001 server, routed by path prefix; o2.ts: OpenObserve assistant entry (/o2_agent/, SSE, docs/design/002), o2-stream.ts: RunObserver -> panel events; internal.ts: internal API for routines (/internal/v1/runs, /internal/v1/routines/{name}/fire and /periods/{period}, Bearer keys per caller, docs/design/003); metrics.ts: GET /metrics (003 §9)
 src/agent/              pi-ai gateway model from config (baseUrl/model/key), tool-less LlmClient, pi Agent factory + tool guard
-src/runs/               RunManager (state machine, concurrency, per-session lock, budgets, rate limit, drain) + AgentRunner (pi-agent-core); the O2 gateway submits to it; job.ts: runJob (routine runs: config checks, own concurrency slots); images.ts: attached images (type from bytes, caps, notes; docs/design/012); output.ts: submit_output (structured output, ajv)
+src/runs/               RunManager (state machine, concurrency, per-session lock, budgets, rate limit, drain) + AgentRunner (pi-agent-core); the O2 entry submits to it; job.ts: runJob (routine runs: config checks, own concurrency slots); images.ts: attached images (type from bytes, caps, notes; docs/design/012); output.ts: submit_output (structured output, ajv)
 src/router/             routing over one registry (registry.ts): routes.ts (scripted skills, triage and triage-followup, fixed triggers), agent.ts (config agent routes: an agent run with the route's packs and MCP servers); fixed triggers, then one tool-less LLM call that sees the thread; also dispatches button actions
 src/skills/             ScriptedSkill interface; kb-collect/ (thread -> redact -> summarize -> Onyx upsert, Undo); kb-files/ (Slack files -> extract -> redact -> Onyx); kb-ask/ (Onyx search -> grounded, cited answer)
 src/tools/              slack (thread reader, file download), onyx (ingestion + search client), extract (PDF/DOCX/XLSX/PPTX/text -> sections), redact (secret scrubbing), skillpacks (allowlisted Agent Skills loader + read_skill tools)
@@ -60,12 +60,12 @@ Requests are meant to go entry -> route -> scripted skill or agent run -> delive
 
 | Term | Means | Not |
 |---|---|---|
-| **entry** | A way in: Slack (`src/gateway/slack.ts`), the O2 panel (`o2.ts`), the internal API for routines (`internal.ts`); later GitHub/GitLab webhooks | "gateway" |
+| **entry** | A way in: Slack (`src/entries/slack.ts`), the O2 panel (`o2.ts`), the internal API for routines (`internal.ts`); later GitHub/GitLab webhooks | "gateway" |
 | **route** | What handles a request, chosen by the router from one registry (`src/router/`): a scripted skill, triage, or a config agent route | |
 | **scripted skill** | Code drives: it fetches, makes one-shot LLM calls through `LlmClient` with no tools, and does the writes (`src/skills/`: kb-collect, kb-files, kb-ask) | "skill" alone |
 | **skill pack** | An Agent Skills bundle (`src/tools/skillpacks.ts`): one an agent run may read and run commands from, or a step pack (front matter `pipeline`) whose commands only the routine pipeline engine runs | "skill" alone |
 | **agent run** | The model drives: it picks tools in a loop, behind the tool and sandbox guards (`src/runs/`: `RunManager`, `PiAgentRunner`) | "agent runtime" |
-| **delivery** | Posting the result: the Notifier (replies), the Outbox (routine reports), triage's replies, the O2 panel's SSE stream (`src/gateway/o2-stream.ts`) | |
+| **delivery** | Posting the result: the Notifier (replies), the Outbox (routine reports), triage's replies, the O2 panel's SSE stream (`src/entries/o2-stream.ts`) | |
 | **LLM gateway** | The remote OpenAI-compatible endpoint only. `Gateway` in `src/agent/models.ts` is the local model set, chains and breakers (to be renamed) | |
 
 Config keys are public API and keep their names (`o2Gateway`, `llm.routerModel`, `llm.chains.gate`, `agent.entries`) even where the vocabulary differs.

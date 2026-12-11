@@ -75,7 +75,7 @@ export interface EventVia {
 /** Metadata of the bot's own triage replies: another event type than O2's, so a reply never starts a triage. */
 export const REPLY_EVENT_TYPE = "neotags_triage";
 
-/** What the service needs of Slack; the gateway implements it with the bot's client. */
+/** What the service needs of Slack; the Slack entry implements it with the bot's client. */
 export interface TriageSlack {
   /** Posts a thread reply; returns its ts. */
   reply(channel: string, threadTs: string, m: Rendered, metadata: { event_type: string; event_payload: Record<string, unknown> }): Promise<string>;
@@ -93,7 +93,7 @@ export interface TriageSlack {
   notice(channel: string, threadTs: string, user: string, text: string): Promise<void>;
 }
 
-/** `@bot triage` in a thread of a triage channel (src/gateway/slack.ts): triage it now, or `again` for a new run. */
+/** `@bot triage` in a thread of a triage channel (src/entries/slack.ts): triage it now, or `again` for a new run. */
 export interface TriageCommand {
   channel: string;
   threadTs: string;

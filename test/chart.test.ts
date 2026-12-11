@@ -139,7 +139,7 @@ describe.skipIf(!helm)("chart: replicas", () => {
   });
 
   it("lets /metrics scrapers reach the agent port only when listed", () => {
-    expect(portRules(render())).toHaveLength(2); // O2 gateway, internal API
+    expect(portRules(render())).toHaveLength(2); // O2 entry, internal API
     const rules = portRules(render(metricsPeer));
     expect(rules).toHaveLength(3);
     expect(rules[2].from).toEqual([{ namespaceSelector: { matchLabels: { team: "metrics" } } }]);
