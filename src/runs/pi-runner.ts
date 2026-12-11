@@ -8,7 +8,7 @@ import type { LlmModels } from "../llm/models.js";
 import type { Effort } from "../config/index.js";
 import { answerLang } from "../lang.js";
 import { endChatSpan, startChatSpan, ToolSpans } from "../telemetry/spans.js";
-import { SkillPackIndex, skillPackTools, type SkillPack } from "../tools/skillpacks.js";
+import { SkillPackIndex, skillPackTools, type SkillPack } from "../skillpacks/index.js";
 import { compactToBudget } from "./budget.js";
 import { MAX_INVALID_SUBMITS, SUBMIT_TOOL, submitOutputTool } from "./output.js";
 import { finalPrompt, systemPrompt, userPrompt } from "./prompt.js";

@@ -1,5 +1,5 @@
 import { answerLang } from "../lang.js";
-import { redact } from "../tools/redact.js";
+import { redact } from "../integrations/redact.js";
 import type { RunInput } from "./types.js";
 
 const MAX_VALUE_CHARS = 500;

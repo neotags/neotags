@@ -5,7 +5,7 @@ import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
 import { PiAgentRunner, type PiRunnerOptions } from "../src/runs/pi-runner.js";
 import { RunAbort, RunError, type RunContext, type RunInput, type RunObserver } from "../src/runs/types.js";
-import { SkillPackIndex } from "../src/tools/skillpacks.js";
+import { SkillPackIndex } from "../src/skillpacks/index.js";
 import { callTool, fail, say, scripted, transcriptText, type Reply } from "./fake-stream.js";
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };

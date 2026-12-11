@@ -49,7 +49,7 @@ export interface BurstState {
  * The threads of each firing (one alert can post to several channels) and who analyses it: one Pod claims the
  * firing and runs the triage once; every thread gets the same replies. Redis across Pods, this Pod's memory without.
  */
-export interface TriageRegistry {
+export interface FiringStore {
   /** Adds a thread to the firing (idempotent). */
   join(firing: string, thread: AlertThread): Promise<void>;
   /** True for the one caller that is to run this firing's triage. */
@@ -87,7 +87,7 @@ export interface TriageRegistry {
 }
 
 /** How long a firing's threads, replies and snapshot are kept: longer than a triage, shorter than a re-fire's TTL. */
-export const REGISTRY_TTL_MS = 24 * 3600_000;
+export const FIRING_TTL_MS = 24 * 3600_000;
 export const POSTING = "posting";
 /** How long an exact mark is kept: past any delay between a message's event and its metadata event. */
 export const EXACT_TTL_MS = 10 * 60_000;
@@ -103,15 +103,15 @@ interface Entry {
   expires: number;
 }
 
-/** This Pod's registry: one replica, tests, and the fallback while Redis fails. */
-export class MemoryTriageRegistry implements TriageRegistry {
+/** This Pod's firing store: one replica, tests, and the fallback while Redis fails. */
+export class MemoryFiringStore implements FiringStore {
   private firings = new Map<string, Entry>();
   private exact = new Map<string, number>();
   private seen = new Map<string, { atUs: number; expires: number }>();
   private bursts = new Map<string, { leader: string; expires: number }>();
 
   constructor(
-    private ttlMs = REGISTRY_TTL_MS,
+    private ttlMs = FIRING_TTL_MS,
     private now: () => number = Date.now,
   ) {}
 
@@ -241,26 +241,26 @@ redis.call("pexpire", members, ARGV[4])
 return leader`;
 
 /**
- * The registry on Redis: `triage:claim:<firing>` (SET NX), `triage:threads:<firing>` and `triage:replies:<firing>`
+ * The firing store on Redis: `triage:claim:<firing>` (SET NX), `triage:threads:<firing>` and `triage:replies:<firing>`
  * (hashes by `<channel>/<ts>`; a reply is claimed with HSETNX), `triage:snapshot:<firing>` and `triage:memory:<firing>`,
- * all expiring after REGISTRY_TTL_MS; `triage:exact:<channel>/<ts>` (EXACT_TTL_MS) and `triage:seen:<key>` (SET NX,
+ * all expiring after FIRING_TTL_MS; `triage:exact:<channel>/<ts>` (EXACT_TTL_MS) and `triage:seen:<key>` (SET NX,
  * the window). A burst: `triage:burst-lead:<key>` (SET NX, the window; deleted early by closeBurst) names its
  * leader's firing; `triage:burst-members:<leader>` (a list, the leader too) and `triage:burst-gathered:<leader>` (the
- * link, or empty) expire after REGISTRY_TTL_MS. While Redis fails, this Pod's own registry answers: a firing may then
+ * link, or empty) expire after FIRING_TTL_MS. While Redis fails, this Pod's own store answers: a firing may then
  * be analysed twice, never not at all.
  */
-export class RedisTriageRegistry implements TriageRegistry {
-  private local: MemoryTriageRegistry;
+export class RedisFiringStore implements FiringStore {
+  private local: MemoryFiringStore;
 
   constructor(
     private client: Redis,
     private log: Pick<Logger, "warn">,
-    private ttlMs = REGISTRY_TTL_MS,
+    private ttlMs = FIRING_TTL_MS,
   ) {
-    this.local = new MemoryTriageRegistry(ttlMs);
+    this.local = new MemoryFiringStore(ttlMs);
   }
 
-  /** The client's commandTimeout (createRedis) bounds each command; a failure falls back to this Pod's registry. */
+  /** The client's commandTimeout (createRedis) bounds each command; a failure falls back to this Pod's store. */
   private async op<T>(what: string, redis: () => Promise<T>, local: () => Promise<T>): Promise<T> {
     try {
       return await redis();

@@ -1,7 +1,7 @@
 import type { Logger } from "pino";
 import type { ScriptedSkill, SkillAction, SkillContext } from "../skills/types.js";
 import type { Notifier, Task } from "../task.js";
-import type { SlackMessage } from "../tools/slack.js";
+import type { SlackMessage } from "../integrations/slack.js";
 import type { FollowUp } from "../triage/followup.js";
 import { TRIAGE_COMMAND, type TriageCommand } from "../triage/service.js";
 

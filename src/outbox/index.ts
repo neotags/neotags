@@ -1,6 +1,6 @@
 import type { Logger } from "pino";
 import type { Config } from "../config/index.js";
-import { DeliveryError, type DeliveryContext, type DeliveryResult, type DeliveryTarget, type Outbox, type OwnerNotice } from "../routines/outbox.js";
+import { DeliveryError, type DeliveryContext, type DeliveryResult, type DeliveryTarget, type Outbox, type OwnerNotice } from "../routines/delivery.js";
 import { endDeliverySpan, startDeliverySpan } from "../telemetry/spans.js";
 import { loadBundle } from "./bundle.js";
 import { deliverConfluence, type ConfluenceApi } from "./confluence.js";

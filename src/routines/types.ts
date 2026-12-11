@@ -1,6 +1,6 @@
 import type { Config } from "../config/index.js";
 import { outputValidator, schemaErrors, schemaValidator } from "../runs/output.js";
-import type { PipelineSpec, SkillPack, SkillPackIndex } from "../tools/skillpacks.js";
+import type { PipelineSpec, SkillPack, SkillPackIndex } from "../skillpacks/index.js";
 
 // Routine types (S-D22, S-D23): a pipeline routine's `type` names the one step pack that declares it.
 

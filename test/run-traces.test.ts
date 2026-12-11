@@ -12,7 +12,7 @@ import { PiAgentRunner, type PiRunnerOptions } from "../src/runs/pi-runner.js";
 import type { RunInput } from "../src/runs/types.js";
 import { startTelemetry } from "../src/telemetry/index.js";
 import { endChatSpan, inSpan, MAX_CONTENT_CHARS, recorded, setAgentVersions, spanTraceId, startChatSpan, ToolSpans, withSpan } from "../src/telemetry/spans.js";
-import { SkillPackIndex } from "../src/tools/skillpacks.js";
+import { SkillPackIndex } from "../src/skillpacks/index.js";
 import { callTool, fail, say, scripted, type Reply } from "./fake-stream.js";
 
 // The global tracer provider can be set once per process; vitest runs each test file in its own.

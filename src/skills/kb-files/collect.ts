@@ -1,8 +1,8 @@
 import { describeFile, renderFileSummary, type FileSummary } from "./describe.js";
-import { detectKind, extract, UnsupportedFileError } from "../../tools/extract.js";
-import type { OnyxDocument } from "../../tools/onyx.js";
-import { redact } from "../../tools/redact.js";
-import { SlackFileError, type SlackFile, type SlackMessage } from "../../tools/slack.js";
+import { detectKind, extract, UnsupportedFileError } from "../../integrations/extract.js";
+import type { OnyxDocument } from "../../integrations/onyx.js";
+import { redact } from "../../integrations/redact.js";
+import { SlackFileError, type SlackFile, type SlackMessage } from "../../integrations/slack.js";
 import type { SkillContext } from "../types.js";
 
 /** Slack file ids are stable, so sharing or collecting the same file again updates the same KB entry. */

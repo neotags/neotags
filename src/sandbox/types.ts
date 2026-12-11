@@ -1,4 +1,4 @@
-import type { SandboxSpec } from "../tools/skillpacks.js";
+import type { SandboxSpec } from "../skillpacks/index.js";
 
 /** What to run, and for which skill pack. The constraints come from the pack's declaration, never from the caller. */
 export interface ExecEntry {

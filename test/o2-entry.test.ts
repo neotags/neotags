@@ -15,7 +15,7 @@ import { RunManager, type RunManagerOptions } from "../src/runs/manager.js";
 import { PiAgentRunner } from "../src/runs/pi-runner.js";
 import { systemPrompt } from "../src/runs/prompt.js";
 import { RunError, type AgentRunner, type RunContext, type RunInput, type RunOutcome } from "../src/runs/types.js";
-import { SkillPackIndex } from "../src/tools/skillpacks.js";
+import { SkillPackIndex } from "../src/skillpacks/index.js";
 import { callTool, say, scripted, type Reply } from "./fake-stream.js";
 
 // The O2 entry against the SSE contract (docs/design/002-o2-gateway-contract.md) and its fixtures.

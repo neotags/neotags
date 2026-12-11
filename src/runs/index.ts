@@ -5,7 +5,7 @@ import type { LlmModels } from "../llm/models.js";
 import { JOB_CALLERS, type Config } from "../config/index.js";
 import type { McpHub } from "../mcp/index.js";
 import { EXEC_TOOL, skillExecTool, type SkillExecutor } from "../sandbox/index.js";
-import { SkillPackIndex, loadSkillPacks, packsVersion, type SkillPack } from "../tools/skillpacks.js";
+import { SkillPackIndex, loadSkillPacks, packsVersion, type SkillPack } from "../skillpacks/index.js";
 import { RunManager, type SessionLock } from "./manager.js";
 import { PiAgentRunner } from "./pi-runner.js";
 import type { RunInput } from "./types.js";

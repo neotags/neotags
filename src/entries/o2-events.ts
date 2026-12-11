@@ -1,6 +1,6 @@
 import { isObj, LIST_ALERTS, LIST_DASHBOARDS, splitToolName, type ListedAlert, type ListedDashboard } from "../guardrails/tools.js";
 import type { AnswerLang } from "../lang.js";
-import { redact } from "../tools/redact.js";
+import { redact } from "../integrations/redact.js";
 
 // SSE events of the O2 assistant panel (docs/design/002-o2-gateway-contract.md §4), and the text code writes into them.
 

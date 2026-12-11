@@ -7,7 +7,7 @@ import { createKbCollect } from "../src/skills/kb-collect/index.js";
 import { createKbFiles } from "../src/skills/kb-files/index.js";
 import type { SkillContext } from "../src/skills/types.js";
 import type { Notifier, Task } from "../src/task.js";
-import type { SlackMessage, SlackReader } from "../src/tools/slack.js";
+import type { SlackMessage, SlackReader } from "../src/integrations/slack.js";
 import { routerFor } from "./router-fakes.js";
 
 const log = pino({ level: "silent" });

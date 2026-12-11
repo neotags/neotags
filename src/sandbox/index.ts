@@ -1,6 +1,6 @@
 import type { Logger } from "pino";
 import type { Config } from "../config/index.js";
-import type { SkillPackIndex } from "../tools/skillpacks.js";
+import type { SkillPackIndex } from "../skillpacks/index.js";
 import { SkillExecutor } from "./exec.js";
 import { DisabledSandbox, LocalSandbox } from "./local.js";
 

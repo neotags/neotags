@@ -15,7 +15,7 @@ import { createRunManager } from "../src/runs/index.js";
 import { PiAgentRunner } from "../src/runs/pi-runner.js";
 import { Credential, RunAbort, type RunInput } from "../src/runs/types.js";
 import { startTelemetry } from "../src/telemetry/index.js";
-import { SkillPackIndex } from "../src/tools/skillpacks.js";
+import { SkillPackIndex } from "../src/skillpacks/index.js";
 import { callTool, fail, say, scripted, transcriptText, type Reply } from "./fake-stream.js";
 
 // o2Gateway.auth user end to end: O2's per-turn user token from the request header to the O2 MCP calls of the run,

@@ -7,8 +7,8 @@ import { startTelemetry } from "../src/telemetry/index.js";
 
 // Its own file: counting redact() calls needs the module mocked for everything that imports it.
 const redacted = vi.hoisted(() => [] as string[]);
-vi.mock("../src/tools/redact.js", async (original) => {
-  const m = await original<typeof import("../src/tools/redact.js")>();
+vi.mock("../src/integrations/redact.js", async (original) => {
+  const m = await original<typeof import("../src/integrations/redact.js")>();
   return { ...m, redact: (s: string) => (redacted.push(s), m.redact(s)) };
 });
 

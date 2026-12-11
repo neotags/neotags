@@ -7,7 +7,7 @@ import type { TriageRouteHooks } from "../src/router/routes.js";
 import type { RunManager } from "../src/runs/index.js";
 import type { ScriptedSkill, SkillContext } from "../src/skills/types.js";
 import type { Notifier } from "../src/task.js";
-import type { SlackReader } from "../src/tools/slack.js";
+import type { SlackReader } from "../src/integrations/slack.js";
 
 /** A Router over the registry built from `skills` (and `routes` config), as the server builds it. */
 export function routerFor(o: {

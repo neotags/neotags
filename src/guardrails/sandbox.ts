@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { SandboxSpec, SkillPackIndex } from "../tools/skillpacks.js";
+import type { SandboxSpec, SkillPackIndex } from "../skillpacks/index.js";
 import type { Decision } from "./policy.js";
 import { isObj } from "./tools.js";
 

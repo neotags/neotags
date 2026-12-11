@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { HttpOnyxClient, OnyxError } from "../src/tools/onyx.js";
-import { redact } from "../src/tools/redact.js";
-import { createSlackReader, type SlackWebApi } from "../src/tools/slack.js";
+import { HttpOnyxClient, OnyxError } from "../src/integrations/onyx.js";
+import { redact } from "../src/integrations/redact.js";
+import { createSlackReader, type SlackWebApi } from "../src/integrations/slack.js";
 
 describe("redact", () => {
   const cases: [string, string][] = [

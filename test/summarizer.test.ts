@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ChatMessage, LlmClient } from "../src/llm/client.js";
 import { chunk, excerpts, fitToBudget, line, prepare, transcriptOf } from "../src/skills/kb-collect/prepare.js";
 import { renderMarkdown, summarizeThread } from "../src/skills/kb-collect/summary.js";
-import type { SlackMessage } from "../src/tools/slack.js";
+import type { SlackMessage } from "../src/integrations/slack.js";
 
 const m = (ts: number, userName: string, text: string, extra: Partial<SlackMessage> = {}): SlackMessage => ({
   ts: String(1_700_000_000 + ts), userName, text, files: [], bot: false, ...extra,

@@ -10,7 +10,7 @@ import { duration, listedDashboards, McpGuard, trailingLimit, type McpServerPoli
 import { McpHub, startMcp, type McpServerConfig } from "../src/mcp/index.js";
 import { PiAgentRunner } from "../src/runs/pi-runner.js";
 import type { RunContext } from "../src/runs/types.js";
-import { SkillPackIndex } from "../src/tools/skillpacks.js";
+import { SkillPackIndex } from "../src/skillpacks/index.js";
 import { callTool, say, scripted, transcriptText } from "./fake-stream.js";
 
 const NOW = Date.parse("2026-11-07T12:00:00Z");

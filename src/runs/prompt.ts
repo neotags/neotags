@@ -1,6 +1,6 @@
 import { LANGUAGE_RULE } from "../lang.js";
-import { redact } from "../tools/redact.js";
-import type { SkillPackIndex } from "../tools/skillpacks.js";
+import { redact } from "../integrations/redact.js";
+import type { SkillPackIndex } from "../skillpacks/index.js";
 import type { RunInput } from "./types.js";
 
 const TAGS = /<\/?\s*(history|turn|page_context|job_input|question|skill)\b/gi;

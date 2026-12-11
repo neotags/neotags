@@ -18,7 +18,7 @@ import {
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { messageText, thinkingChars } from "../agent/message.js";
-import { redact } from "../tools/redact.js";
+import { redact } from "../integrations/redact.js";
 import { PACKAGE_VERSION } from "../version.js";
 
 // A proxy until startTelemetry registers a provider; a no-op when tracing is off.

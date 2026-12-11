@@ -1,6 +1,6 @@
 import type { Task } from "../../task.js";
-import { OnyxError, type OnyxSearchResult } from "../../tools/onyx.js";
-import { redact } from "../../tools/redact.js";
+import { OnyxError, type OnyxSearchResult } from "../../integrations/onyx.js";
+import { redact } from "../../integrations/redact.js";
 import type { ScriptedSkill, SkillContext } from "../types.js";
 
 const NAME = "kb-ask";

@@ -1,7 +1,7 @@
 import type { Logger } from "pino";
 import type { LlmClient } from "../llm/client.js";
-import type { OnyxClient } from "../tools/onyx.js";
-import type { SlackReader } from "../tools/slack.js";
+import type { OnyxClient } from "../integrations/onyx.js";
+import type { SlackReader } from "../integrations/slack.js";
 import type { Notifier, Task } from "../task.js";
 
 export interface SkillContext {

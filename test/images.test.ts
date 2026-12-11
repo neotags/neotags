@@ -4,7 +4,7 @@ import { loadConfig } from "../src/config/index.js";
 import { checkImages, displayName, imageNotes, sniffImage } from "../src/runs/images.js";
 import { PiAgentRunner } from "../src/runs/pi-runner.js";
 import { RunError, type RunContext, type RunInput } from "../src/runs/types.js";
-import { SkillPackIndex } from "../src/tools/skillpacks.js";
+import { SkillPackIndex } from "../src/skillpacks/index.js";
 import { say, scripted } from "./fake-stream.js";
 
 const PNG_HEAD = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];

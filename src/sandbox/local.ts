@@ -1,6 +1,6 @@
 import { request } from "node:http";
 import { isObj } from "../guardrails/tools.js";
-import type { SandboxSpec } from "../tools/skillpacks.js";
+import type { SandboxSpec } from "../skillpacks/index.js";
 import { abortableSleep } from "../sleep.js";
 import { Slots } from "./slots.js";
 import { SandboxError, type ExecEntry, type ExecResult, type Sandbox, type SlotWait } from "./types.js";

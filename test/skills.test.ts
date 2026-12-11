@@ -5,8 +5,8 @@ import { routerFor } from "./router-fakes.js";
 import { createKbCollect, docId } from "../src/skills/kb-collect/index.js";
 import type { SkillContext } from "../src/skills/types.js";
 import type { Notifier, Task } from "../src/task.js";
-import type { OnyxClient, OnyxDocument } from "../src/tools/onyx.js";
-import type { SlackMessage, SlackReader } from "../src/tools/slack.js";
+import type { OnyxClient, OnyxDocument } from "../src/integrations/onyx.js";
+import type { SlackMessage, SlackReader } from "../src/integrations/slack.js";
 
 const log = pino({ level: "silent" });
 const goodSummary = {

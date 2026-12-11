@@ -1,5 +1,5 @@
 import { isObj } from "../guardrails/tools.js";
-import { DeliveryError, type DeliveryContext } from "../routines/outbox.js";
+import { DeliveryError, type DeliveryContext } from "../routines/delivery.js";
 import { parseJson } from "../routines/records.js";
 
 // The delivery bundle of a period, read from the store (contracts: bundle.md). A pipeline's render step wrote it to

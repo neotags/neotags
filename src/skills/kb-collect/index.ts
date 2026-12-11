@@ -1,7 +1,7 @@
 import { excerpts, fitToBudget, prepare } from "./prepare.js";
 import { renderMarkdown, SCHEMA_VERSION, summarizeThread, type Summary } from "./summary.js";
 import type { Task } from "../../task.js";
-import { redact } from "../../tools/redact.js";
+import { redact } from "../../integrations/redact.js";
 import { checkChannel } from "../channel-policy.js";
 import { collectFiles, describeCollected, sharedFiles, type CollectResult } from "../kb-files/collect.js";
 import { undoEntries, undoValue } from "../kb-files/index.js";

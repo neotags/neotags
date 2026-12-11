@@ -4,7 +4,7 @@ import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trac
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryArtifactStore } from "../src/artifacts/index.js";
 import { loadConfig } from "../src/config/index.js";
-import { MemoryTriageRegistry } from "../src/triage/registry.js";
+import { MemoryFiringStore } from "../src/triage/firings.js";
 import type { RunHandle, SubmitResult } from "../src/runs/manager.js";
 import type { RunInput, RunObserver, RunResult } from "../src/runs/types.js";
 import { alertEventIssue, firingKey, parseAlertEvent, type AlertEvent } from "../src/triage/event.js";
@@ -507,7 +507,7 @@ describe("TriageService", () => {
   it("logs each alert event and why one isn't triaged", async () => {
     const { lines, log: rec } = recordingLog();
     const runs = fakeRuns([{ output: out() }, { output: out({ revision: "kept" }) }]);
-    const t = new TriageService({ cfg, runs, slack: fakeSlack().slack, registry: new MemoryTriageRegistry(), log: rec, now: () => at });
+    const t = new TriageService({ cfg, runs, slack: fakeSlack().slack, firings: new MemoryFiringStore(), log: rec, now: () => at });
     const ev = (p: Record<string, unknown>, type?: string, ts?: string) => ({ ...parseAlertEvent(slackEvent(payload(p), type))!, ...(ts && { ts }) });
     await t.onAlert(ev({ status: "resolved" }, undefined, "1796549775.000001"));
     await t.onAlert(ev({}, "message_metadata_updated", "1796549775.000002"));
@@ -533,7 +533,7 @@ describe("TriageService", () => {
     const { lines, log: rec } = recordingLog();
     const base = fakeSlack().slack;
     const slack: TriageSlack = { ...base, update: async () => Promise.reject(new Error("msg_too_long")) };
-    const t = new TriageService({ cfg, runs: fakeRuns([{ output: out() }, { output: out({ revision: "kept" }) }]), slack, registry: new MemoryTriageRegistry(), log: rec, now: () => at });
+    const t = new TriageService({ cfg, runs: fakeRuns([{ output: out() }, { output: out({ revision: "kept" }) }]), slack, firings: new MemoryFiringStore(), log: rec, now: () => at });
     await t.onAlert(alert);
     await settle(t);
     const failed = lines.filter(([m]) => m === "triage: reply update failed").map(([, f]) => f);
@@ -547,7 +547,7 @@ describe("TriageService", () => {
     const runs = fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]);
     const { slack, calls } = fakeSlack();
     const store = new MemoryArtifactStore();
-    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), store, version: "issue-triage-moose@0.4.0", log, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), store, version: "issue-triage-moose@0.4.0", log, now: () => at });
     await t.onAlert(alert);
     await settle(t);
 
@@ -581,7 +581,7 @@ describe("TriageService", () => {
       shortened.push(`${server} ${url.split("?")[0]}`);
       return "https://o2.example.com/web/short/e1?org_identifier=default";
     };
-    const t = new TriageService({ cfg: zhCfg, runs, slack, registry: new MemoryTriageRegistry(), shorten, log, now: () => at });
+    const t = new TriageService({ cfg: zhCfg, runs, slack, firings: new MemoryFiringStore(), shorten, log, now: () => at });
     await t.onAlert(alert);
     await settle(t);
     expect(runs.inputs.every((i) => i.notes!.some((n) => n.includes("Simplified Chinese")))).toBe(true);
@@ -596,12 +596,12 @@ describe("TriageService", () => {
   const inC2 = { ...alert, channel: "C2", ts: "1796549776.000001" };
 
   it("triages a firing posted to two channels once, on one Pod, and shows the same result in both threads", async () => {
-    const registry = new MemoryTriageRegistry(); // shared, as Redis is across Pods
+    const firings = new MemoryFiringStore(); // shared, as Redis is across Pods
     const runs1 = fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]);
     const runs2 = fakeRuns([]);
     const { slack, calls } = fakeSlack(); // one Slack app, whichever Pod calls it: calls stay in order
-    const pod1 = new TriageService({ cfg: twoChannels, runs: runs1, slack, registry, log, now: () => at });
-    const pod2 = new TriageService({ cfg: twoChannels, runs: runs2, slack, registry, log, now: () => at });
+    const pod1 = new TriageService({ cfg: twoChannels, runs: runs1, slack, firings, log, now: () => at });
+    const pod2 = new TriageService({ cfg: twoChannels, runs: runs2, slack, firings, log, now: () => at });
     await pod1.onAlert(alert);
     await pod2.onAlert(inC2);
     await settle(pod1);
@@ -621,7 +621,7 @@ describe("TriageService", () => {
   it("gives a thread that joins after the triage finished the result, without running again", async () => {
     const runs = fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]);
     const { slack, calls } = fakeSlack();
-    const t = new TriageService({ cfg: twoChannels, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    const t = new TriageService({ cfg: twoChannels, runs, slack, firings: new MemoryFiringStore(), log, now: () => at });
     await t.onAlert(alert);
     await settle(t);
     await t.onAlert(inC2);
@@ -635,7 +635,7 @@ describe("TriageService", () => {
   it("keeps the first look, rateable, when the full run gives no output", async () => {
     const runs = fakeRuns([{ output: out() }, { state: "failed", reason: "model unavailable" }]);
     const { slack, calls } = fakeSlack();
-    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), log, now: () => at });
     await t.onAlert(alert);
     await settle(t);
     const last = blockText(calls.at(-1)!.m!);
@@ -655,7 +655,7 @@ describe("TriageService", () => {
         return slack.reply(channel, threadTs, m, metadata);
       },
     };
-    const t = new TriageService({ cfg, runs, slack: flaky, registry: new MemoryTriageRegistry(), log, now: () => at });
+    const t = new TriageService({ cfg, runs, slack: flaky, firings: new MemoryFiringStore(), log, now: () => at });
     await t.onAlert(alert);
     await settle(t);
     expect(calls.map((c) => c.op)).toEqual(["reply", "update"]);
@@ -666,7 +666,7 @@ describe("TriageService", () => {
   it("says so when neither run gives an answer", async () => {
     const runs = fakeRuns(["refuse", "refuse"]);
     const { slack, calls } = fakeSlack();
-    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), log, now: () => at });
     await t.onAlert(alert);
     await settle(t);
     expect(blockText(calls.at(-1)!.m!)).toContain("couldn't finish");
@@ -675,7 +675,7 @@ describe("TriageService", () => {
   it("triages a firing once, and only a firing's first post in a triage channel of a listed platform and org", async () => {
     const runs = fakeRuns([]);
     const { slack, calls } = fakeSlack();
-    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), log, now: () => at });
     const skip: AlertEvent[] = [
       { ...alert, channel: "C2" },
       { ...alert, status: "resolved" },
@@ -694,7 +694,7 @@ describe("TriageService", () => {
   it("queries another platform's alert with that platform's server, and links its evidence there", async () => {
     const runs = fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]);
     const { slack, calls } = fakeSlack();
-    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), log, now: () => at });
     await t.onAlert({ ...alert, baseUrl: LIVE });
     await settle(t);
     expect(runs.inputs.map((i) => i.mcp)).toEqual([{ only: ["o2live"] }, { only: ["o2live"] }]);
@@ -703,7 +703,7 @@ describe("TriageService", () => {
 
   it("stores a rating next to the run record and thanks the clicker; anything else is not a rating", async () => {
     const store = new MemoryArtifactStore();
-    const t = new TriageService({ cfg, runs: fakeRuns([]), slack: fakeSlack().slack, registry: new MemoryTriageRegistry(), store, log, now: () => at });
+    const t = new TriageService({ cfg, runs: fakeRuns([]), slack: fakeSlack().slack, firings: new MemoryFiringStore(), store, log, now: () => at });
     const key = recordKey(alert);
     expect(await t.onRate(`${key}|down`, "U1", { channel: "C1", messageTs: "1796549800.000100" })).toContain("👎");
     const listed = await store.list(`${key}/feedback/`);
@@ -730,7 +730,7 @@ describe("TriageService", () => {
       const runs = fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]);
       const { slack, calls } = fakeSlack();
       const store = new MemoryArtifactStore();
-      const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), store, captureContent: true, log, now: () => at });
+      const t = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), store, captureContent: true, log, now: () => at });
       await t.onAlert(alert);
       await settle(t);
       const key = recordKey(alert);
@@ -776,7 +776,7 @@ describe("TriageService", () => {
     });
 
     it("marks a triage neither run answered as failed, without content unless it is captured", async () => {
-      const t = new TriageService({ cfg, runs: fakeRuns(["refuse", "refuse"]), slack: fakeSlack().slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+      const t = new TriageService({ cfg, runs: fakeRuns(["refuse", "refuse"]), slack: fakeSlack().slack, firings: new MemoryFiringStore(), log, now: () => at });
       await t.onAlert(alert);
       await settle(t);
       const { root } = await rootOf();
@@ -787,14 +787,14 @@ describe("TriageService", () => {
     });
 
     it("marks a triage that broke after its runs answered as an error, keeping the verdict", async () => {
-      // The final reply can't be published: the registry (Redis) fails.
-      class Broken extends MemoryTriageRegistry {
-        override async publish(firing: string, s: Parameters<MemoryTriageRegistry["publish"]>[1]) {
+      // The final reply can't be published: the firing store (Redis) fails.
+      class Broken extends MemoryFiringStore {
+        override async publish(firing: string, s: Parameters<MemoryFiringStore["publish"]>[1]) {
           if (s.seq === 3) throw new Error("registry down");
           return super.publish(firing, s);
         }
       }
-      const t = new TriageService({ cfg, runs: fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]), slack: fakeSlack().slack, registry: new Broken(), log, now: () => at });
+      const t = new TriageService({ cfg, runs: fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]), slack: fakeSlack().slack, firings: new Broken(), log, now: () => at });
       await t.onAlert(alert);
       await settle(t);
       const { root } = await rootOf();
@@ -803,7 +803,7 @@ describe("TriageService", () => {
     });
 
     it("gives a first look shown alone no revision, even when its output has one", async () => {
-      const t = new TriageService({ cfg, runs: fakeRuns([{ output: out({ revision: "kept" }) }, "refuse"]), slack: fakeSlack().slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+      const t = new TriageService({ cfg, runs: fakeRuns([{ output: out({ revision: "kept" }) }, "refuse"]), slack: fakeSlack().slack, firings: new MemoryFiringStore(), log, now: () => at });
       await t.onAlert(alert);
       await settle(t);
       const { root } = await rootOf();
@@ -812,7 +812,7 @@ describe("TriageService", () => {
     });
 
     it("still records a rating from a button without a traceparent, as its own trace", async () => {
-      const t = new TriageService({ cfg, runs: fakeRuns([]), slack: fakeSlack().slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+      const t = new TriageService({ cfg, runs: fakeRuns([]), slack: fakeSlack().slack, firings: new MemoryFiringStore(), log, now: () => at });
       expect(await t.onRate(`${recordKey(alert)}|down`, "U1", { channel: "C1" })).toContain("👎");
       const [rate] = (await flushed()).filter((s) => s.name === "triage.rate");
       expect(rate!.parentSpanContext).toBeUndefined();
@@ -828,7 +828,7 @@ describe("TriageService", () => {
       const runs = twoRuns();
       const { slack, calls } = fakeSlack();
       const store = new MemoryArtifactStore();
-      const t = new TriageService({ cfg: textCfg, runs, slack, registry: new MemoryTriageRegistry(), store, log, now: () => at });
+      const t = new TriageService({ cfg: textCfg, runs, slack, firings: new MemoryFiringStore(), store, log, now: () => at });
       await t.onMessage(parseAlertMessage(o2Post())!);
       await t.onMessage(parseAlertMessage(o2Post({ channel: "C2", ts: "1796652900.000001" }))!);
       await settle(t);
@@ -853,7 +853,7 @@ describe("TriageService", () => {
       const runs = twoRuns();
       const { slack, calls } = fakeSlack();
       const { lines, log: rec } = recordingLog();
-      const t = new TriageService({ cfg: textCfg, runs, slack, registry: new MemoryTriageRegistry(), log: rec, now: () => at });
+      const t = new TriageService({ cfg: textCfg, runs, slack, firings: new MemoryFiringStore(), log: rec, now: () => at });
       await t.onAlert(alert);
       await t.onMessage(parseAlertMessage(grafanaPost({ ts: "1796652900.000001" }))!);
       await t.onMessage(parseAlertMessage(o2Post({ ts: alert.ts }))!);
@@ -876,7 +876,7 @@ describe("TriageService", () => {
 
     it("queries the platform and org a post links to", async () => {
       const runs = twoRuns();
-      const t = new TriageService({ cfg: textCfg, runs, slack: fakeSlack().slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+      const t = new TriageService({ cfg: textCfg, runs, slack: fakeSlack().slack, firings: new MemoryFiringStore(), log, now: () => at });
       await t.onMessage(parseAlertMessage(o2Post({}, undefined, LIVE))!);
       await settle(t);
       expect(runs.inputs.map((i) => i.mcp)).toEqual([{ only: ["o2live"] }, { only: ["o2live"] }]);
@@ -897,7 +897,7 @@ describe("alert bursts", () => {
     const runs = fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "kept" }) }]);
     const { slack, calls } = fakeSlack();
     const store = new MemoryArtifactStore();
-    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), store, log, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), store, log, now: () => at });
     const posts = storm(20);
     for (const e of posts) await t.onAlert(e);
     await settle(t);
@@ -942,7 +942,7 @@ describe("alert bursts", () => {
     let t!: TriageService;
     const runs = fakeRuns([{ output: out(), during: () => t.onAlert(posts[20]!) }, { output: out({ verdict: "real", revision: "kept" }) }]);
     const { slack, calls } = fakeSlack();
-    t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    t = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), log, now: () => at });
     for (const e of posts.slice(0, 20)) await t.onAlert(e);
     await settle(t);
 
@@ -966,7 +966,7 @@ describe("alert bursts", () => {
     // Each post carries its o2_alert metadata, as Slack returns the thread's first message.
     const meta = (e: AlertEvent): SlackMessageLike => ({ ts: e.ts, metadata: { event_type: "o2_alert", event_payload: payload({ group_key: e.groupKey, group_labels: e.groupLabels, firing_started_at: e.firingStartedAt }) } });
     const { slack, calls } = fakeSlack(Object.fromEntries(posts.map((e) => [`C1/${e.ts}`, meta(e)])));
-    t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    t = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), log, now: () => at });
     for (const e of posts.slice(0, 2)) await t.onAlert(e);
     await settle(t);
 
@@ -990,7 +990,7 @@ describe("alert bursts", () => {
   it("triages different alerts posted within seconds of each other on their own", async () => {
     const runs = fakeRuns([]);
     const { slack, calls } = fakeSlack();
-    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), log, now: () => at });
     const ids = ["3N50aAlertOneAAAAAAAAAAAAAA", "3N50bAlertTwoBBBBBBBBBBBBBB", "3N50cAlertThreeCCCCCCCCCCCC"];
     // Three alerts within 5 seconds, each with the same group labels: only the alert id tells them apart.
     const posts = ids.map((alertId, i) => ({ ...alert, alertId, alertName: `[obs]_Rule${i}`, ts: `179654977${5 + 2 * i}.000001` }));
@@ -1008,7 +1008,7 @@ describe("alert bursts", () => {
   it("triages each firing alone when bursts are off", async () => {
     const off = loadConfig(env, () => cfgYaml.replace("burst: { quietSec: 0 }", "burst: { enabled: false }"));
     const runsOff = fakeRuns([]);
-    const u = new TriageService({ cfg: off, runs: runsOff, slack: fakeSlack().slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    const u = new TriageService({ cfg: off, runs: runsOff, slack: fakeSlack().slack, firings: new MemoryFiringStore(), log, now: () => at });
     for (const e of storm(3)) await u.onAlert(e);
     await settle(u);
     expect(runsOff.inputs).toHaveLength(6);
@@ -1017,7 +1017,7 @@ describe("alert bursts", () => {
 
   it("keeps a burst open for its window, the leader among its members, until its leader closes it", async () => {
     let clock = 0;
-    const r = new MemoryTriageRegistry(undefined, () => clock);
+    const r = new MemoryFiringStore(undefined, () => clock);
     const m = (firing: string) => ({ firing, channel: "C1", groupKey: firing, labels: {} });
     expect(await r.joinBurst("k", m("f1"), 1000)).toBe("f1");
     expect(await r.joinBurst("k", m("f2"), 1000)).toBe("f1");
@@ -1082,7 +1082,7 @@ describe("alert bursts", () => {
       let t!: TriageService;
       const runs = fakeRuns([{ output: out(), during: () => t.onAlert(again) }, { output: out() }]);
       const { slack, calls } = fakeSlack();
-      t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+      t = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), log, now: () => at });
       for (const e of posts) await t.onAlert(e);
       await settle(t);
       expect(runs.inputs).toHaveLength(2);
@@ -1097,7 +1097,7 @@ describe("alert bursts", () => {
   it("shows a member firing's other threads the short reply, not 'looking into this alert'", async () => {
     const both = loadConfig(env, () => cfgYaml.replace("channels: [C1]", "channels: [C1, C2]"));
     const { slack, calls } = fakeSlack();
-    const t = new TriageService({ cfg: both, runs: fakeRuns([]), slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    const t = new TriageService({ cfg: both, runs: fakeRuns([]), slack, firings: new MemoryFiringStore(), log, now: () => at });
     const [leader, member] = storm(2);
     await t.onAlert(leader!);
     await t.onAlert(member!);
@@ -1110,10 +1110,10 @@ describe("alert bursts", () => {
   });
 
   it("triages a burst on one Pod, whichever Pod each post reaches, and replies once in every thread", async () => {
-    const registry = new MemoryTriageRegistry(); // shared, as Redis is across Pods
+    const firings = new MemoryFiringStore(); // shared, as Redis is across Pods
     const { slack, calls } = fakeSlack();
     const runs = [fakeRuns([]), fakeRuns([])];
-    const pods = runs.map((r) => new TriageService({ cfg, runs: r, slack, registry, log, now: () => at }));
+    const pods = runs.map((r) => new TriageService({ cfg, runs: r, slack, firings, log, now: () => at }));
     const posts = storm(10);
     for (const [i, e] of posts.entries()) await pods[i % 2]!.onAlert(e);
     for (const p of pods) await settle(p);
@@ -1124,7 +1124,7 @@ describe("alert bursts", () => {
   it("replies once to a firing that joins just before the leader marks the burst gathered, and one just after", async () => {
     // The two orders the gathered mark must handle: joined before it (the leader posts) and after it, before the
     // leader reads the members (both may post; the reply claim keeps it to one).
-    class Hooked extends MemoryTriageRegistry {
+    class Hooked extends MemoryFiringStore {
       before?: () => Promise<void>;
       after?: () => Promise<void>;
       override async gathered(leader: string, link: string | undefined): Promise<void> {
@@ -1133,13 +1133,13 @@ describe("alert bursts", () => {
         await this.after?.();
       }
     }
-    const registry = new Hooked();
+    const firings = new Hooked();
     const { slack, calls } = fakeSlack();
     const runs = fakeRuns([]);
-    const t = new TriageService({ cfg, runs, slack, registry, log, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, firings, log, now: () => at });
     const [leader, early, late] = storm(3);
-    registry.before = () => t.onAlert(early!);
-    registry.after = () => t.onAlert(late!);
+    firings.before = () => t.onAlert(early!);
+    firings.after = () => t.onAlert(late!);
     await t.onAlert(leader!);
     await settle(t);
     expect(runs.inputs).toHaveLength(2);
@@ -1162,7 +1162,7 @@ describe("alert bursts", () => {
       const quiet = loadConfig(env, () => cfgYaml.replace("burst: { quietSec: 0 }", "burst: { quietSec: 10, windowSec: 60 }"));
       try {
         const runs = fakeRuns([]);
-        const t = new TriageService({ cfg: quiet, runs, slack: fakeSlack().slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+        const t = new TriageService({ cfg: quiet, runs, slack: fakeSlack().slack, firings: new MemoryFiringStore(), log, now: () => at });
         const posts = storm(4);
         await t.onAlert(posts[0]!);
         // Joins at 3 s, 6 s and 14 s: the counts at 0, 10 and 20 s differ, the one at 30 s doesn't.
@@ -1185,7 +1185,7 @@ describe("alert bursts", () => {
       try {
         const { lines, log: rec } = recordingLog();
         const runs = fakeRuns([]);
-        const t = new TriageService({ cfg: capped, runs, slack: fakeSlack().slack, registry: new MemoryTriageRegistry(), log: rec, now: () => at });
+        const t = new TriageService({ cfg: capped, runs, slack: fakeSlack().slack, firings: new MemoryFiringStore(), log: rec, now: () => at });
         const posts = storm(7);
         await t.onAlert(posts[0]!);
         // A firing every 5 s (at 4, 9, ... 29 s) never lets the burst go quiet: the window ends the wait at 30 s.
@@ -1205,17 +1205,17 @@ describe("alert bursts", () => {
     it("triages a member's firing itself when its leader never gathers the burst, and a late leader leaves it be", async () => {
       try {
         const { lines, log: rec } = recordingLog();
-        const registry = new MemoryTriageRegistry(); // shared, as Redis is across Pods
+        const firings = new MemoryFiringStore(); // shared, as Redis is across Pods
         // The leader's Pod hangs on its first post (as one that died would) until the test lets it go on.
         let release!: () => void;
         const gate = new Promise<void>((r) => (release = r));
         const leaderSlack = fakeSlack();
         const stuck: TriageSlack = { ...leaderSlack.slack, reply: async (...a) => (await gate, leaderSlack.slack.reply(...a)) };
         const leaderRuns = fakeRuns([]);
-        const pod1 = new TriageService({ cfg, runs: leaderRuns, slack: stuck, registry, log, now: () => at });
+        const pod1 = new TriageService({ cfg, runs: leaderRuns, slack: stuck, firings, log, now: () => at });
         const memberRuns = fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "kept" }) }]);
         const { slack, calls } = fakeSlack();
-        const pod2 = new TriageService({ cfg, runs: memberRuns, slack, registry, log: rec, now: () => at });
+        const pod2 = new TriageService({ cfg, runs: memberRuns, slack, firings, log: rec, now: () => at });
         const [leader, member] = storm(2);
         await pod1.onAlert(leader!);
         await pod2.onAlert(member!);
@@ -1287,7 +1287,7 @@ describe("triage command", () => {
   it("triages an alert that resolved and repeated, from its metadata, and tells the run it was asked for", async () => {
     const runs = twoRuns();
     const { slack, calls } = fakeSlack({ [`C1/${alert.ts}`]: posted(payload({ status: "resolved", refire_count: 3 })) });
-    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), log, now: () => at });
     await t.onCommand(asked());
     await settle(t);
     expect(runs.inputs).toHaveLength(2);
@@ -1300,7 +1300,7 @@ describe("triage command", () => {
   it("points to the triage already in the thread, and runs a new one on `again`", async () => {
     const runs = fakeRuns([{ output: out() }, { output: out() }, { output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]);
     const { slack, calls } = fakeSlack({ [`C1/${alert.ts}`]: posted(payload()) });
-    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), log, now: () => at });
     await t.onAlert(alert);
     await settle(t);
     await t.onCommand(asked());
@@ -1322,7 +1322,7 @@ describe("triage command", () => {
     const runs = twoRuns();
     const post = o2Post({ ts: "1796652823.812289" });
     const { slack } = fakeSlack({ "C1/1796652823.812289": post });
-    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), log, now: () => at });
     await t.onCommand(asked({ threadTs: "1796652823.812289" }));
     await settle(t);
     expect(runs.inputs).toHaveLength(2);
@@ -1341,7 +1341,7 @@ describe("triage command", () => {
     ];
     const { lines, log: rec } = recordingLog();
     const { slack, calls } = fakeSlack({ [`C1/${threadTs}`]: notice }, { [`C1/${threadTs}`]: replies });
-    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log: rec, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), log: rec, now: () => at });
     await t.onCommand(asked({ threadTs }));
     await settle(t);
     expect(runs.inputs).toHaveLength(2);
@@ -1366,7 +1366,7 @@ describe("triage command", () => {
   it("triages a thread on request in the org its first message links to", async () => {
     const runs = twoRuns();
     const { slack } = fakeSlack({ "C1/1.1": { ts: "1.1", user: "U5", text: `errors on <${LIVE}/web/logs?org_identifier=default|this query> since 9:00` } });
-    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), log, now: () => at });
     await t.onCommand(asked({ threadTs: "1.1" }));
     await settle(t);
     expect(runs.inputs.map((i) => i.mcp)).toEqual([{ only: ["o2live"] }, { only: ["o2live"] }]);
@@ -1378,7 +1378,7 @@ describe("triage command", () => {
     const other = posted(payload({ base_url: "https://o2-other.example.com/" }));
     const { lines, log: rec } = recordingLog();
     const { slack, calls } = fakeSlack({ "C1/2.2": { ...other, ts: "2.2" }, [`C1/${alert.ts}`]: posted(payload()) });
-    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log: rec, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), log: rec, now: () => at });
     await t.onCommand(asked({ threadTs: "2.2" }));
     await t.onCommand(asked());
     await settle(t);
@@ -1398,7 +1398,7 @@ describe("triage command", () => {
     const runs = fakeRuns([]);
     const { slack, calls } = fakeSlack();
     const refusing: TriageSlack = { ...slack, message: async () => Promise.reject(new Error("not_in_channel")) };
-    const t = new TriageService({ cfg, runs, slack: refusing, registry: new MemoryTriageRegistry(), log, now: () => at });
+    const t = new TriageService({ cfg, runs, slack: refusing, firings: new MemoryFiringStore(), log, now: () => at });
     await t.onCommand(asked());
     await settle(t);
     expect(runs.inputs).toHaveLength(0);
@@ -1421,7 +1421,7 @@ describe("follow-ups", () => {
   it("answers in a triaged thread with the triage's answer, evidence and the thread so far, in the channel's language", async () => {
     const runs = triageRuns({ answer: "**不是误报**：重启与 OOM 同时发生 [E1]，过去 24 小时又有 2 次 [E2]。" });
     const { slack, calls, said } = fakeSlack();
-    const t = new TriageService({ cfg: zhCfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    const t = new TriageService({ cfg: zhCfg, runs, slack, firings: new MemoryFiringStore(), log, now: () => at });
     await t.onAlert(alert);
     await settle(t);
     said.push({ channel: "C1", thread_ts: alert.ts, ts: "1796549900.000001", user: "U5", text: "looks like yesterday's" });
@@ -1458,19 +1458,19 @@ describe("follow-ups", () => {
   it("after a restart, answers from the run record in the store, and says so when there is none", async () => {
     const store = new MemoryArtifactStore();
     const { slack, calls } = fakeSlack();
-    const before = new TriageService({ cfg, runs: fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]), slack, registry: new MemoryTriageRegistry(), store, log, now: () => at });
+    const before = new TriageService({ cfg, runs: fakeRuns([{ output: out() }, { output: out({ verdict: "real", revision: "revised" }) }]), slack, firings: new MemoryFiringStore(), store, log, now: () => at });
     await before.onAlert(alert);
     await settle(before);
 
     const runs = fakeRuns([{ answer: "It is real: [E1]." }]);
-    const after = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), store, log, now: () => at });
+    const after = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), store, log, now: () => at });
     expect(await after.onFollowUp(asked("check the last 24 h too"))).toBe(true);
     await settle(after);
     expect(runs.inputs[0]!.context).toMatchObject({ triage: { shown: "full", answer: { verdict: "real" }, evidence: [{ id: "E1", output: "10 rows" }] } });
     expect(runs.inputs[0]!.notes!.join("\n")).toContain("Answer in English");
     expect(blockText(calls.at(-1)!.m!)).toContain("It is real");
 
-    const lost = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    const lost = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), log, now: () => at });
     expect(await lost.onFollowUp(asked("and now?", "1796549990.000001"))).toBe(true);
     await settle(lost);
     expect(runs.inputs).toHaveLength(1);
@@ -1480,7 +1480,7 @@ describe("follow-ups", () => {
   it("says so in the thread when the follow-up run gives no answer, and why", async () => {
     const runs = triageRuns({ state: "failed", reason: "model unavailable" }, { answer: "  " });
     const { slack, calls } = fakeSlack();
-    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), log, now: () => at });
     await t.onAlert(alert);
     await settle(t);
     await t.onFollowUp(asked("why?"));
@@ -1496,12 +1496,12 @@ describe("follow-ups", () => {
   it("leaves an empty mention, a thread without a triage and other apps' metadata to the router", async () => {
     const runs = fakeRuns([]);
     const { slack, said } = fakeSlack();
-    const registry = new MemoryTriageRegistry();
-    const t = new TriageService({ cfg, runs, slack, registry, log, now: () => at });
+    const firings = new MemoryFiringStore();
+    const t = new TriageService({ cfg, runs, slack, firings, log, now: () => at });
     expect(await t.onFollowUp(asked("what is this?"))).toBe(false);
     expect(await t.onFollowUp({ ...asked("what is this?"), channel: "C9" })).toBe(false);
     // Another app's message with our metadata names a record of its choosing: it isn't a triage reply.
-    await registry.remember(firingKey(alert), { v: 1, record: recordKey(alert), alert, evidence: [] });
+    await firings.remember(firingKey(alert), { v: 1, record: recordKey(alert), alert, evidence: [] });
     said.push({ channel: "C1", thread_ts: alert.ts, ts: "1796549800.000500", user: "UOTHER", metadata: { event_type: "neotags_triage", event_payload: { v: 1, firing: firingKey(alert), record: recordKey(alert) } } });
     expect(await t.onFollowUp(asked("what is this?"))).toBe(false);
     // A bare mention in a triaged thread gets the router's help, not a model run with no question.
@@ -1517,10 +1517,10 @@ describe("follow-ups", () => {
     for (const [c, text] of [[cfg, "`triage again` runs a new triage"], [zhCfg, "这条告警还在分析中"]] as const) {
       const runs = fakeRuns([]);
       const { slack, calls } = fakeSlack();
-      const registry = new MemoryTriageRegistry();
-      const t = new TriageService({ cfg: c, runs, slack, registry, log, now: () => at });
+      const firings = new MemoryFiringStore();
+      const t = new TriageService({ cfg: c, runs, slack, firings, log, now: () => at });
       const firing = firingKey(alert);
-      await registry.publish(firing, { seq: 1, rendered: renderPending("en"), shows: { firing, record: recordKey(alert) } });
+      await firings.publish(firing, { seq: 1, rendered: renderPending("en"), shows: { firing, record: recordKey(alert) } });
       await slack.reply("C1", alert.ts, renderPending("en"), { event_type: "neotags_triage", event_payload: { v: 1, firing, record: recordKey(alert) } });
       expect(await t.onFollowUp(asked("what is this?"))).toBe(true);
       await settle(t);
@@ -1532,11 +1532,11 @@ describe("follow-ups", () => {
   it("follows the thread's latest triage, after `triage again`", async () => {
     const runs = fakeRuns([{ answer: "ok" }]);
     const { slack } = fakeSlack();
-    const registry = new MemoryTriageRegistry();
-    const t = new TriageService({ cfg, runs, slack, registry, log, now: () => at });
+    const firings = new MemoryFiringStore();
+    const t = new TriageService({ cfg, runs, slack, firings, log, now: () => at });
     const again = `${firingKey(alert)}#again:1796549900.000001`;
     for (const firing of [firingKey(alert), again]) {
-      await registry.remember(firing, { v: 1, record: recordKey(alert, firing), alert, evidence: [] });
+      await firings.remember(firing, { v: 1, record: recordKey(alert, firing), alert, evidence: [] });
       await slack.reply("C1", alert.ts, renderPending("en"), { event_type: "neotags_triage", event_payload: { v: 1, firing, record: recordKey(alert, firing) } });
     }
     expect(await t.onFollowUp(asked("and now?"))).toBe(true);
@@ -1547,7 +1547,7 @@ describe("follow-ups", () => {
   it("says why a follow-up the run manager refused didn't start", async () => {
     const runs = triageRuns("refuse");
     const { slack, calls } = fakeSlack();
-    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), log, now: () => at });
     await t.onAlert(alert);
     await settle(t);
     await t.onFollowUp(asked("why?"));
@@ -1558,7 +1558,7 @@ describe("follow-ups", () => {
   it("carries a follow-up's queries into the next one, and its answer into the next one's history; not a failed one", async () => {
     const runs = triageRuns({ answer: "First answer [E2]." }, { state: "failed", reason: "model unavailable" }, { answer: "Third." });
     const { slack, said } = fakeSlack({}, {}, { afterSaid: true });
-    const t = new TriageService({ cfg, runs, slack, registry: new MemoryTriageRegistry(), log, now: () => at });
+    const t = new TriageService({ cfg, runs, slack, firings: new MemoryFiringStore(), log, now: () => at });
     await t.onAlert(alert);
     await settle(t);
     const ask = async (text: string, ts: string) => {

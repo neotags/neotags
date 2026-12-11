@@ -11,7 +11,7 @@ import { outputValidator, SUBMIT_TOOL, submitOutputTool } from "../src/runs/outp
 import { PiAgentRunner } from "../src/runs/pi-runner.js";
 import type { AgentRunner, RunContext, RunInput, RunOutcome } from "../src/runs/types.js";
 import { startTelemetry } from "../src/telemetry/index.js";
-import { SkillPackIndex } from "../src/tools/skillpacks.js";
+import { SkillPackIndex } from "../src/skillpacks/index.js";
 import { getCurrentTools } from "@earendil-works/pi-ai";
 import { callTool, fail, say, scripted, transcriptText, type Reply } from "./fake-stream.js";
 

@@ -20,7 +20,7 @@ import {
   type Sandbox,
 } from "../src/sandbox/index.js";
 import { Slots } from "../src/sandbox/slots.js";
-import { SkillPackIndex, type SandboxSpec, type SkillPack } from "../src/tools/skillpacks.js";
+import { SkillPackIndex, type SandboxSpec, type SkillPack } from "../src/skillpacks/index.js";
 import { callTool, say, scripted, transcriptText } from "./fake-stream.js";
 
 const spec: SandboxSpec = {
