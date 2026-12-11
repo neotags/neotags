@@ -1,15 +1,15 @@
 import type { Logger } from "pino";
 import { BUILTIN_ROUTES, type Config } from "../config/index.js";
 import type { RunManager } from "../runs/index.js";
-import type { ScriptedSkill, SkillContext } from "../skills/types.js";
+import type { CodeSkill, SkillContext } from "../skills/types.js";
 import type { Notifier } from "../task.js";
 import { agentRoute } from "./agent.js";
-import { DEFAULT_TRIGGERS, scriptedRoute, trigger, triageRoutes, type Route, type TriageRouteHooks } from "./routes.js";
+import { DEFAULT_TRIGGERS, codeRoute, trigger, triageRoutes, type Route, type TriageRouteHooks } from "./routes.js";
 
 export interface RegistryDeps {
   cfg: Pick<Config, "routes">;
-  /** The scripted skills left after skills.disabled, in the order the router lists them. */
-  skills: ScriptedSkill[];
+  /** The code skills left after skills.disabled, in the order the router lists them. */
+  skills: CodeSkill[];
   /** Builds the per-request skill context (Slack reader, Onyx, ...); undefined without an LLM. */
   context: () => SkillContext | undefined;
   notifier: Notifier;
@@ -21,12 +21,12 @@ export interface RegistryDeps {
 }
 
 /**
- * The route registry, in the order triggers are checked and the LLM reads it: the scripted skills, triage's two routes,
+ * The route registry, in the order triggers are checked and the LLM reads it: the code skills, triage's two routes,
  * then the configured agent routes. A new route is configuration only (`routes.<name>` with its packs).
  */
 export function buildRoutes(d: RegistryDeps): Route[] {
   const triggersOf = (name: string) => [...(DEFAULT_TRIGGERS[name] ?? []), ...(d.cfg.routes[name]?.triggers ?? [])].map(trigger);
-  const routes: Route[] = d.skills.map((s) => scriptedRoute(s, d.context, triggersOf(s.name), d.notifier));
+  const routes: Route[] = d.skills.map((s) => codeRoute(s, d.context, triggersOf(s.name), d.notifier));
   for (const r of triageRoutes(d.triage ?? (() => undefined), d.notifier, d.log)) {
     routes.push({ ...r, triggers: [...r.triggers, ...triggersOf(r.name)] });
   }

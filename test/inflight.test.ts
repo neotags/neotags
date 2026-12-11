@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Inflight } from "../src/gateway/inflight.js";
+import { Inflight } from "../src/entries/inflight.js";
 
 describe("Inflight", () => {
   it("drains once tracked work settles, including failures", async () => {

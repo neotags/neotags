@@ -87,7 +87,7 @@
     {
       "id": "gateway",
       "type": "backend",
-      "label": "Slack gateway",
+      "label": "Slack entry",
       "sublabel": "Bolt · signature · dedupe",
       "pos": [
         430,
@@ -129,8 +129,8 @@
     {
       "id": "skills",
       "type": "backend",
-      "label": "Scripted skills",
-      "sublabel": "kb-collect · kb-files · kb-ask",
+      "label": "Code skills",
+      "sublabel": "code drives · one-shot LLM calls",
       "pos": [
         1080,
         420
@@ -143,8 +143,8 @@
     {
       "id": "agentrt",
       "type": "backend",
-      "label": "Agent runtime",
-      "sublabel": "RunManager · pi Agent · skill packs",
+      "label": "Agent runs",
+      "sublabel": "model drives · tools in a loop",
       "pos": [
         760,
         240
@@ -186,7 +186,7 @@
       "id": "llmclient",
       "type": "backend",
       "label": "LLM client",
-      "sublabel": "pi-ai · tool-less · router + skills",
+      "sublabel": "src/llm · tool-less · router + skills",
       "pos": [
         1055,
         600
@@ -256,7 +256,7 @@
     {
       "id": "o2gw",
       "type": "backend",
-      "label": "O2 gateway",
+      "label": "O2 entry",
       "sublabel": ":3001 · agent key · SSE",
       "pos": [
         430,
@@ -663,9 +663,9 @@
     },
     {
       "dot": "violet",
-      "title": "Scripted skills vs agent runs",
+      "title": "Code skills vs agent runs",
       "items": [
-        "Every Slack mention is routed from one registry: scripted skills, triage and triage-followup, and agent routes added with config only",
+        "Every Slack mention is routed from one registry: code skills, triage and triage-followup, and agent routes added with config only",
         "kb-collect calls the LLM client, Onyx and Notifier directly: no agent loop needed",
         "The O2 assistant runs a pi Agent per question (RunManager: queue, per-session lock, budgets, drain)",
         "Every agent tool call passes a code-side guard first: MCP Tool Guard, or the sandbox guard for skill-pack commands"
@@ -675,12 +675,12 @@
       "dot": "emerald",
       "title": "Implemented",
       "items": [
-        "Slack gateway, dedupe, graceful drain, allowlists",
+        "Slack entry, dedupe, graceful drain, allowlists",
         "Route registry: fixed triggers, then an LLM router (optional faster model) that sees the thread; agent routes from config, with only their MCP servers",
         "kb-collect: thread reader, redaction, summarizer, Onyx upsert + Undo",
         "OpenAI-compatible gateway via pi-ai, verified live; Agent factory + tool guard ready",
         "LLM traces over OTLP: one trace per task, agent run or alert triage, a span per LLM request (model, tokens, latency, its reasoning) and tool call",
-        "OpenObserve assistant: O2 gateway (:3001, SSE), agent runs with O2 MCP tools, evidence links and navigation",
+        "OpenObserve assistant: O2 entry (:3001, SSE), agent runs with O2 MCP tools, evidence links and navigation",
         "MCP client + Tool Guard; executor sidecar (bubblewrap) behind the sandbox guard",
         "Internal run API for routines (:3001 /internal/v1/runs): Bearer key per caller, the routine's packs only, structured output through submit_output, own concurrency slots, job model chain",
         "Routines configuration, checked in full at startup; one CronJob per routine running fire (submit a period, poll to its outcome); a routine's runs get only its MCP servers",

@@ -1,15 +1,15 @@
 import type { Logger } from "pino";
-import type { ScriptedSkill, SkillAction, SkillContext } from "../skills/types.js";
+import type { CodeSkill, SkillAction, SkillContext } from "../skills/types.js";
 import type { Notifier, Task } from "../task.js";
-import type { SlackMessage } from "../tools/slack.js";
+import type { SlackMessage } from "../integrations/slack.js";
 import type { FollowUp } from "../triage/followup.js";
 import { TRIAGE_COMMAND, type TriageCommand } from "../triage/service.js";
 
 /**
- * What handles a route: a scripted skill (code drives, one-shot LLM calls), alert triage (code that starts agent
+ * What handles a route: a code skill (code drives, one-shot LLM calls), alert triage (code that starts agent
  * runs), or a configured agent run with its skill packs (the model drives).
  */
-export type RouteKind = "scripted" | "triage" | "agent";
+export type RouteKind = "code" | "triage" | "agent";
 
 /** What the router knows about where a request was posted; read once, before any route is chosen. */
 export interface RouteContext {
@@ -57,11 +57,11 @@ export const DEFAULT_TRIGGERS: Partial<Record<string, string[]>> = {
   "kb-collect": ["record(?: this| it| this thread| the thread)?", "save (?:this|it|this thread) to (?:the )?kb"],
 };
 
-/** A scripted skill as a route. Its context is built per request; without one (no LLM) the skill can't run. */
-export function scriptedRoute(skill: ScriptedSkill, context: () => SkillContext | undefined, triggers: RegExp[], notifier: Notifier): Route {
+/** A code skill as a route. Its context is built per request; without one (no LLM) the skill can't run. */
+export function codeRoute(skill: CodeSkill, context: () => SkillContext | undefined, triggers: RegExp[], notifier: Notifier): Route {
   return {
     name: skill.name,
-    kind: "scripted",
+    kind: "code",
     description: skill.description,
     triggers,
     available: () => true,

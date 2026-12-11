@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { createGateway } from "../src/agent/models.js";
+import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
 import { checkImages, displayName, imageNotes, sniffImage } from "../src/runs/images.js";
 import { PiAgentRunner } from "../src/runs/pi-runner.js";
 import { RunError, type RunContext, type RunInput } from "../src/runs/types.js";
-import { SkillPackIndex } from "../src/tools/skillpacks.js";
+import { SkillPackIndex } from "../src/skillpacks/index.js";
 import { say, scripted } from "./fake-stream.js";
 
 const PNG_HEAD = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -95,19 +95,19 @@ const SEES = "    seer: { id: vision-model, vision: true }";
 
 describe("vision models", () => {
   it("only declares image input for a model marked vision", () => {
-    const g = createGateway(cfgFor(chains(`${TEXT}\n${SEES}`, "{ model: text }, { model: seer }")));
+    const g = createLlmModels(cfgFor(chains(`${TEXT}\n${SEES}`, "{ model: text }, { model: seer }")));
     expect(g.policy.steps("agent").map((s) => s.model.input)).toEqual([["text"], ["text", "image"]]);
     expect(g.policy.sees("agent")).toBe(true);
     expect(g.policy.sees("gate")).toBe(false);
   });
   it("picks a vision model past a text-only one, and none when there is none", () => {
-    const g = createGateway(cfgFor(chains(`${TEXT}\n${SEES}`, "{ model: text }, { model: seer }")));
+    const g = createLlmModels(cfgFor(chains(`${TEXT}\n${SEES}`, "{ model: text }, { model: seer }")));
     expect(g.policy.pick("agent")?.step.key).toBe("text");
     expect(g.policy.pick("agent", { vision: true })?.step.key).toBe("seer");
-    expect(createGateway(cfgFor(chains(TEXT, "{ model: text }"))).policy.pick("agent", { vision: true })).toBeUndefined();
+    expect(createLlmModels(cfgFor(chains(TEXT, "{ model: text }"))).policy.pick("agent", { vision: true })).toBeUndefined();
   });
   it("llm.vision is the default of every model, in the single-model setup too", () => {
-    const g = createGateway(cfgFor("llm:\n  model: m\n  vision: true\n"));
+    const g = createLlmModels(cfgFor("llm:\n  model: m\n  vision: true\n"));
     expect(g.model.input).toEqual(["text", "image"]);
   });
   it("agent.images needs a vision model in the agent chain", () => {
@@ -135,7 +135,7 @@ describe("PiAgentRunner with images", () => {
     const stream = scripted([say("a png"), say("a png")]);
     const runner = new PiAgentRunner({
       jobOnly: [],
-      gateway: createGateway(cfgFor(chains(models, agent))),
+      llmModels: createLlmModels(cfgFor(chains(models, agent))),
       index,
       botName: "moose",
       entries: {},
@@ -168,7 +168,7 @@ describe("PiAgentRunner with images", () => {
 
   it("a vision model with an open breaker is unavailable, not replaced by a text model with the image dropped", async () => {
     const { runner } = make(`${TEXT}\n${SEES}`, "{ model: text }, { model: seer }");
-    const gw = (runner as unknown as { o: { gateway: ReturnType<typeof createGateway> } }).o.gateway;
+    const gw = (runner as unknown as { o: { llmModels: ReturnType<typeof createLlmModels> } }).o.llmModels;
     const seer = gw.policy.steps("agent")[1]!;
     for (let i = 0; i < 10; i++) seer.breaker.acquire()?.failure("boom");
     await expect(runner.run(input, ctx())).rejects.toBeInstanceOf(RunError);

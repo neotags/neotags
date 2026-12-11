@@ -4,13 +4,13 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { createGateway } from "../src/agent/models.js";
+import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
 import { duration, listedDashboards, McpGuard, trailingLimit, type McpServerPolicy } from "../src/guardrails/tools.js";
 import { McpHub, startMcp, type McpServerConfig } from "../src/mcp/index.js";
 import { PiAgentRunner } from "../src/runs/pi-runner.js";
 import type { RunContext } from "../src/runs/types.js";
-import { SkillPackIndex } from "../src/tools/skillpacks.js";
+import { SkillPackIndex } from "../src/skillpacks/index.js";
 import { callTool, say, scripted, transcriptText } from "./fake-stream.js";
 
 const NOW = Date.parse("2026-11-07T12:00:00Z");
@@ -134,7 +134,7 @@ async function runToolCall(hub: McpHub, name: string, args: Record<string, unkno
   const stream = scripted([callTool(name, args as never), say("done")]);
   const runner = new PiAgentRunner({
     jobOnly: [],
-    gateway: createGateway(cfg),
+    llmModels: createLlmModels(cfg),
     index: new SkillPackIndex(),
     botName: "moose",
     entries: {},

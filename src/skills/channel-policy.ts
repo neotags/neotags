@@ -1,4 +1,4 @@
-import type { ChannelInfo } from "../tools/slack.js";
+import type { ChannelInfo } from "../integrations/slack.js";
 import type { SkillContext } from "./types.js";
 
 export type ChannelCheck = { ok: true; info: ChannelInfo; isPrivate: boolean } | { ok: false; message: string };

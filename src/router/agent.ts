@@ -2,7 +2,7 @@ import type { Logger } from "pino";
 import type { HistoryTurn, RunManager } from "../runs/index.js";
 import { toMrkdwn } from "../skills/kb-ask/index.js";
 import type { Notifier, Task } from "../task.js";
-import { redact } from "../tools/redact.js";
+import { redact } from "../integrations/redact.js";
 import type { Route, RouteContext } from "./routes.js";
 
 /** A configured agent route (config `routes.<name>`): what the router reads, and what the run may use. */

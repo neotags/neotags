@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { LlmClient } from "../../agent/llm.js";
+import type { LlmClient } from "../../llm/client.js";
 import { ask } from "../kb-collect/summary.js";
 
 export const fileSummarySchema = z.object({

@@ -1,8 +1,8 @@
 import type { ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { createPortServer, type PortServer } from "../src/gateway/http.js";
-import { createMetrics } from "../src/gateway/metrics.js";
+import { createPortServer, type PortServer } from "../src/entries/http.js";
+import { createMetrics } from "../src/entries/metrics.js";
 import { RunManager } from "../src/runs/manager.js";
 import type { AgentRunner, RunInput, RunOutcome } from "../src/runs/types.js";
 import { Slots } from "../src/sandbox/slots.js";

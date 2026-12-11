@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { spanAttributes } from "../src/agent/index.js";
-import { createGateway } from "../src/agent/models.js";
+import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
 import { checkExec } from "../src/guardrails/sandbox.js";
 import { PiAgentRunner } from "../src/runs/pi-runner.js";
@@ -20,7 +20,7 @@ import {
   type Sandbox,
 } from "../src/sandbox/index.js";
 import { Slots } from "../src/sandbox/slots.js";
-import { SkillPackIndex, type SandboxSpec, type SkillPack } from "../src/tools/skillpacks.js";
+import { SkillPackIndex, type SandboxSpec, type SkillPack } from "../src/skillpacks/index.js";
 import { callTool, say, scripted, transcriptText } from "./fake-stream.js";
 
 const spec: SandboxSpec = {
@@ -570,7 +570,7 @@ describe("run_skill_command in an agent run", () => {
     const stream = scripted([callTool(EXEC_TOOL, args as never), say("done")]);
     const runner = new PiAgentRunner({
       jobOnly: [],
-      gateway: createGateway(cfg),
+      llmModels: createLlmModels(cfg),
       index,
       botName: "moose",
       entries: { o2: packs },

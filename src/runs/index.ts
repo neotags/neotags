@@ -1,11 +1,11 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { Logger } from "pino";
 import type { ToolGuard } from "../agent/index.js";
-import type { Gateway } from "../agent/models.js";
+import type { LlmModels } from "../llm/models.js";
 import { JOB_CALLERS, type Config } from "../config/index.js";
 import type { McpHub } from "../mcp/index.js";
 import { EXEC_TOOL, skillExecTool, type SkillExecutor } from "../sandbox/index.js";
-import { SkillPackIndex, loadSkillPacks, packsVersion, type SkillPack } from "../tools/skillpacks.js";
+import { SkillPackIndex, loadSkillPacks, packsVersion, type SkillPack } from "../skillpacks/index.js";
 import { RunManager, type SessionLock } from "./manager.js";
 import { PiAgentRunner } from "./pi-runner.js";
 import type { RunInput } from "./types.js";
@@ -45,11 +45,11 @@ export function jobOnlyPacks(cfg: Pick<Config, "agent" | "routines" | "routes">)
   return [...new Set(Object.values(cfg.routines).flatMap((r) => r.packs))].filter((p) => !shared.has(p));
 }
 
-/** The run manager with the pi-agent-core runner, from config. Entries (O2 gateway, Slack) submit to it. */
+/** The run manager with the pi-agent-core runner, from config. Entries (O2 entry, Slack) submit to it. */
 export function createRunManager(
   cfg: Config,
   deps: {
-    gateway: Gateway;
+    llmModels: LlmModels;
     index: SkillPackIndex;
     log: Logger;
     /** MCP tools behind its tool guard (`startMcp`). */
@@ -90,7 +90,7 @@ export function createRunManager(
       }
     : undefined;
   const runner = new PiAgentRunner({
-    gateway: deps.gateway,
+    llmModels: deps.llmModels,
     index: deps.index,
     botName: cfg.bot.name,
     entries: a.entries,

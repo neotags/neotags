@@ -7,7 +7,7 @@ import type { SkillExecutor } from "../sandbox/exec.js";
 import { endRoutineSpan, spanTraceId, startRoutineSpan, traceparentOf } from "../telemetry/spans.js";
 import { PeriodFailed, runPipeline, Stop, type PeriodHandle } from "./engine.js";
 import { acquireLease, LEASE_TIMING, type Lease, type LeaseTiming } from "./lease.js";
-import { DeliveryError, deliveryTargets, type OwnerNotice, type Outbox } from "./outbox.js";
+import { DeliveryError, deliveryTargets, type OwnerNotice, type Outbox } from "./delivery.js";
 import {
   OwnedRecord,
   parseJson,

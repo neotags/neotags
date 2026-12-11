@@ -6,7 +6,7 @@ import type { Lang } from "./render.js";
 import type { PhaseRecord } from "./service.js";
 import { messageText, type SlackMessageLike } from "./slack.js";
 
-/** `@bot <anything but a triage command>` in a thread with a triage (src/gateway/slack.ts). */
+/** `@bot <anything but a triage command>` in a thread with a triage (src/entries/slack.ts). */
 export interface FollowUp {
   channel: string;
   threadTs: string;
@@ -22,7 +22,7 @@ export interface FollowUp {
 /**
  * What a follow-up run is told of the triage it follows: the alert, the answer the reply shows (`detail` included)
  * and the evidence that answer rests on, each entry with the query that ran and the start of its output. Kept in the
- * registry when the triage ends, and rebuilt from the run record when the registry has lost it.
+ * triage state when the triage ends, and rebuilt from the run record when the state has lost it.
  */
 export interface TriageMemory {
   v: 1;

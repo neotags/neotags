@@ -10,7 +10,7 @@ import { OwnedRecord, Superseded } from "../src/routines/records.js";
 import { routineTypes, stepPackIssues } from "../src/routines/types.js";
 import { SkillExecutor, skillExecTool } from "../src/sandbox/exec.js";
 import type { Sandbox } from "../src/sandbox/types.js";
-import { loadSkillPacks } from "../src/tools/skillpacks.js";
+import { loadSkillPacks } from "../src/skillpacks/index.js";
 
 const STEP_MD = `---
 name: demo-steps

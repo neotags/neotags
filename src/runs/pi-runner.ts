@@ -3,12 +3,12 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { context as otelContext } from "@opentelemetry/api";
 import type { Logger } from "pino";
 import { agentChatRequest, executedArgs, resultData, thinkingLevel, toBeforeToolCall, toolOutput, traceToolCalls, type ToolGuard } from "../agent/index.js";
-import { ModelUnavailableError, isRequestError } from "../agent/llm.js";
-import type { Gateway } from "../agent/models.js";
+import { ModelUnavailableError, isRequestError } from "../llm/client.js";
+import type { LlmModels } from "../llm/models.js";
 import type { Effort } from "../config/index.js";
 import { answerLang } from "../lang.js";
 import { endChatSpan, startChatSpan, ToolSpans } from "../telemetry/spans.js";
-import { SkillPackIndex, skillPackTools, type SkillPack } from "../tools/skillpacks.js";
+import { SkillPackIndex, skillPackTools, type SkillPack } from "../skillpacks/index.js";
 import { compactToBudget } from "./budget.js";
 import { MAX_INVALID_SUBMITS, SUBMIT_TOOL, submitOutputTool } from "./output.js";
 import { finalPrompt, systemPrompt, userPrompt } from "./prompt.js";
@@ -16,7 +16,7 @@ import { resilientStream } from "./stream.js";
 import { RunAbort, RunError, type AgentRunner, type RunContext, type RunInput, type RunOutcome, type RunSource } from "./types.js";
 
 export interface PiRunnerOptions {
-  gateway: Pick<Gateway, "models" | "policy">;
+  llmModels: Pick<LlmModels, "models" | "policy">;
   index: SkillPackIndex;
   botName: string;
   /** Skill packs in the system prompt per entry (agent.entries). */
@@ -48,7 +48,7 @@ export interface PiRunnerOptions {
   captureContent?: boolean;
   log?: Pick<Logger, "warn">;
   now?: () => number;
-  /** Replaces gateway.models.streamSimple (tests). */
+  /** Replaces llmModels.models.streamSimple (tests). */
   streamFn?: StreamFn;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
@@ -98,10 +98,10 @@ export class PiAgentRunner implements AgentRunner {
     const now = () => o.now?.() ?? Date.now();
     const chain = input.source === "job" ? "job" : "agent";
     // Images go only to a model that takes them; the entry has checked that one exists and said so when not.
-    const images = input.images?.length && o.gateway.policy.sees(chain) ? input.images : undefined;
-    const picked = o.gateway.policy.pick(chain, { vision: !!images });
+    const images = input.images?.length && o.llmModels.policy.sees(chain) ? input.images : undefined;
+    const picked = o.llmModels.policy.pick(chain, { vision: !!images });
     if (!picked) {
-      const last = o.gateway.policy.steps(chain).map((s) => s.breaker.lastError).find(Boolean);
+      const last = o.llmModels.policy.steps(chain).map((s) => s.breaker.lastError).find(Boolean);
       throw new RunError(new ModelUnavailableError(chain, last).message, "model_unavailable");
     }
     const { step, lease } = picked;
@@ -183,7 +183,7 @@ export class PiAgentRunner implements AgentRunner {
         tools,
         ...(initialLevel && { thinkingLevel: initialLevel }),
       },
-      streamFn: resilientStream(o.streamFn ?? o.gateway.models.streamSimple.bind(o.gateway.models), {
+      streamFn: resilientStream(o.streamFn ?? o.llmModels.models.streamSimple.bind(o.llmModels.models), {
         firstTokenMs: o.firstTokenTimeoutMs,
         ...(o.idleTimeoutMs && { idleMs: o.idleTimeoutMs }),
         maxRetries: o.maxRetries,

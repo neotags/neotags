@@ -1,5 +1,5 @@
 import type { Config } from "../config/index.js";
-import { DeliveryError, type DeliveryContext, type DeliveryResult } from "../routines/outbox.js";
+import { DeliveryError, type DeliveryContext, type DeliveryResult } from "../routines/delivery.js";
 import type { Bundle } from "./bundle.js";
 
 // Slack delivery (S-D13): the section's text as one message, then each attachment as a file in that message's thread.

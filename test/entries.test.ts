@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config/index.js";
-import { Dedupe } from "../src/gateway/dedupe.js";
-import { isDmMessage } from "../src/gateway/dm.js";
-import { stripMention } from "../src/gateway/mention.js";
+import { Dedupe } from "../src/entries/dedupe.js";
+import { isDmMessage } from "../src/entries/dm.js";
+import { stripMention } from "../src/entries/mention.js";
 import { pino } from "pino";
-import { createSlack } from "../src/gateway/slack.js";
+import { createSlack } from "../src/entries/slack.js";
 import { authorize } from "../src/guardrails/policy.js";
 
 describe("stripMention", () => {

@@ -8,7 +8,7 @@ import { JobRequestError, type JobRunner } from "../runs/job.js";
 import { decoded, header, HttpError, keyMatches, readBody, sendJson, TRACEPARENT, type Route } from "./http.js";
 
 // The internal API (docs/design/003-internal-run-api.md): in-cluster callers with their own Bearer keys
-// (jobsApi.callers), under /internal/v1/ on the port the O2 gateway uses. Nothing of the O2 gateway's applies here:
+// (jobsApi.callers), under /internal/v1/ on the port the O2 entry uses. Nothing of the O2 entry's applies here:
 // the O2 key is not one of these keys, and these keys are not O2's.
 
 /** The body: `input` (200k characters) plus the schema and a margin for JSON escaping. */

@@ -1,5 +1,5 @@
 import type { Config } from "../config/index.js";
-import { redact } from "../tools/redact.js";
+import { redact } from "../integrations/redact.js";
 import type { Decision } from "./policy.js";
 
 export type McpServerPolicy = Pick<Config["mcp"]["servers"][number], "name" | "allowTools" | "innerAllow" | "argAllow">;

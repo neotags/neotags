@@ -1,20 +1,20 @@
 import { InMemorySpanExporter } from "@opentelemetry/sdk-trace";
 import { describe, expect, it, vi } from "vitest";
-import { PiLlmClient } from "../src/agent/llm.js";
-import { createGateway } from "../src/agent/models.js";
+import { PiLlmClient } from "../src/llm/client.js";
+import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
 import { startTelemetry } from "../src/telemetry/index.js";
 
 // Its own file: counting redact() calls needs the module mocked for everything that imports it.
 const redacted = vi.hoisted(() => [] as string[]);
-vi.mock("../src/tools/redact.js", async (original) => {
-  const m = await original<typeof import("../src/tools/redact.js")>();
+vi.mock("../src/integrations/redact.js", async (original) => {
+  const m = await original<typeof import("../src/integrations/redact.js")>();
   return { ...m, redact: (s: string) => (redacted.push(s), m.redact(s)) };
 });
 
 const exporter = new InMemorySpanExporter();
 const telemetry = startTelemetry({ exporter })!;
-const { policy } = createGateway(loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", LLM_MODEL: "m1" }));
+const { policy } = createLlmModels(loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", LLM_MODEL: "m1" }));
 const reply = {
   role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop", model: "m1",
   usage: { input: 30, output: 7, cacheRead: 0, cacheWrite: 0, totalTokens: 37 },

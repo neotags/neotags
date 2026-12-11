@@ -19,7 +19,7 @@ redis:
 
 ## 2. Event dedupe: `EventDedupe`
 
-`src/gateway/dedupe.ts`: `isDuplicate(eventId)` and `forget(eventId)` (a failed task lets Slack's retry run again). The Slack gateway awaits both.
+`src/entries/dedupe.ts`: `isDuplicate(eventId)` and `forget(eventId)` (a failed task lets Slack's retry run again). The Slack entry awaits both.
 
 | Implementation | Where |
 |---|---|

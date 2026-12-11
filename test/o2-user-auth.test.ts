@@ -7,15 +7,15 @@ import { InMemorySpanExporter } from "@opentelemetry/sdk-trace";
 import { pino } from "pino";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { createGateway } from "../src/agent/models.js";
+import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
-import { createO2Gateway } from "../src/gateway/o2.js";
+import { createO2Entry } from "../src/entries/o2.js";
 import { startMcp, type McpHub } from "../src/mcp/index.js";
 import { createRunManager } from "../src/runs/index.js";
 import { PiAgentRunner } from "../src/runs/pi-runner.js";
 import { Credential, RunAbort, type RunInput } from "../src/runs/types.js";
 import { startTelemetry } from "../src/telemetry/index.js";
-import { SkillPackIndex } from "../src/tools/skillpacks.js";
+import { SkillPackIndex } from "../src/skillpacks/index.js";
 import { callTool, fail, say, scripted, transcriptText, type Reply } from "./fake-stream.js";
 
 // o2Gateway.auth user end to end: O2's per-turn user token from the request header to the O2 MCP calls of the run,
@@ -349,11 +349,11 @@ describe("O2 entry as the user, end to end", () => {
   async function serveAll(auth: "user" | "service", replies: Reply[]) {
     const { o2, cfg, log, mcp, logs } = await setup(auth);
     const stream = scripted(replies);
-    const gateway = createGateway(cfg);
-    Object.assign(gateway.models, { streamSimple: stream });
+    const llmModels = createLlmModels(cfg);
+    Object.assign(llmModels.models, { streamSimple: stream });
     const index = new SkillPackIndex();
-    const runs = createRunManager(cfg, { gateway, index, log, mcp });
-    const g = createO2Gateway({ cfg: cfg.o2Gateway, key: KEY, runs, log });
+    const runs = createRunManager(cfg, { llmModels, index, log, mcp });
+    const g = createO2Entry({ cfg: cfg.o2Gateway, key: KEY, runs, log });
     await g.listen(0, "127.0.0.1");
     cleanup.push(async () => {
       g.stopAccepting();
@@ -435,7 +435,7 @@ describe("run-scoped cleanup", () => {
     const ended: string[] = [];
     const runner = new PiAgentRunner({
       jobOnly: [],
-      gateway: createGateway(cfg),
+      llmModels: createLlmModels(cfg),
       index: new SkillPackIndex(),
       botName: "moose",
       entries: {},

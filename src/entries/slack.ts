@@ -3,7 +3,7 @@ import type { Logger } from "pino";
 import type { Config } from "../config/index.js";
 import { authorize } from "../guardrails/policy.js";
 import type { Router } from "../router/index.js";
-import { createSlackReader, type SlackReader, type SlackWebApi } from "../tools/slack.js";
+import { createSlackReader, type SlackReader, type SlackWebApi } from "../integrations/slack.js";
 import { ALERT_EVENT_TYPE, alertEventIssue, parseAlertEvent, type AlertEvent } from "../triage/event.js";
 import type { FollowUp } from "../triage/followup.js";
 import type { EventVia, TriageCommand } from "../triage/service.js";
@@ -24,8 +24,8 @@ export interface SlackDeps {
 }
 
 /**
- * Alert triage's entry points (src/triage/service.ts); read on each event, since triage starts after the gateway. The
- * gateway calls the alert and rating ones; mentions reach `onCommand` and `onFollowUp` through the router's triage routes.
+ * Alert triage's entry points (src/triage/service.ts); read on each event, since triage starts after the entry. The
+ * entry calls the alert and rating ones; mentions reach `onCommand` and `onFollowUp` through the router's triage routes.
  */
 export interface TriageHooks {
   onAlert(e: AlertEvent, via?: EventVia): Promise<void>;

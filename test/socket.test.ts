@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { SocketModeReceiver } from "@slack/bolt";
 import { pino } from "pino";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { boltLogger, fatalSocketError, superviseSocket } from "../src/gateway/socket.js";
+import { boltLogger, fatalSocketError, superviseSocket } from "../src/entries/socket.js";
 
 type Line = [string, Record<string, unknown>, string?];
 function fakeLog() {

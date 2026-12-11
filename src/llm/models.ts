@@ -11,13 +11,13 @@ import { CircuitBreaker, type BreakerState, type Lease } from "./breaker.js";
 export const GATEWAY_PROVIDER = "gateway";
 const KEYLESS_PLACEHOLDER = "not-needed";
 
-export type GatewayModel = Model<"openai-completions">;
+export type LlmModel = Model<"openai-completions">;
 
 /** One chain entry, resolved: the model to call, its reasoning effort, and its breaker (one per model, shared by chains). */
 export interface ChainStep {
   /** Key in llm.models ("default" / "router" in the single-model setup). */
   key: string;
-  model: GatewayModel;
+  model: LlmModel;
   effort?: Effort;
   finalEffort?: Effort;
   /** Extra request fields per effort (llm.models.<key>.effortBody). */
@@ -54,16 +54,16 @@ export class ModelPolicy {
   }
 }
 
-export interface Gateway {
+export interface LlmModels {
   models: Models;
   policy: ModelPolicy;
   /** First model of the agent chain (tool-using agents) and, in the single-model setup, of every chain but gate. */
-  model: GatewayModel;
+  model: LlmModel;
   /** First model of the gate chain (intent routing); the same object as `model` unless a separate model is set. */
-  routerModel: GatewayModel;
+  routerModel: LlmModel;
 }
 
-export interface GatewayOptions {
+export interface LlmModelsOptions {
   /** Called when a model's breaker opens, half-opens or closes. */
   onBreakerChange?: (model: string, state: BreakerState) => void;
   now?: () => number;
@@ -74,7 +74,7 @@ interface ModelSpec {
   reasoning: boolean;
   vision: boolean;
   compat: Record<string, unknown>;
-  thinkingLevelMap?: GatewayModel["thinkingLevelMap"];
+  thinkingLevelMap?: LlmModel["thinkingLevelMap"];
   effortBody?: ChainStep["effortBody"];
 }
 type ChainEntry = { model: string; effort?: Effort; finalEffort?: Effort };
@@ -109,13 +109,13 @@ function resolve(llm: Config["llm"]): { specs: Map<string, ModelSpec>; chains: R
 }
 
 /** Build the pi-ai model registry and the model policy for the configured OpenAI-compatible gateway. */
-export function createGateway(cfg: Config, opts: GatewayOptions = {}): Gateway {
+export function createLlmModels(cfg: Config, opts: LlmModelsOptions = {}): LlmModels {
   const { llm, secrets } = cfg;
   const { specs, chains } = resolve(llm);
   const b = llm.failover.breaker;
-  const byKey = new Map<string, { model: GatewayModel; spec: ModelSpec; breaker: CircuitBreaker }>();
+  const byKey = new Map<string, { model: LlmModel; spec: ModelSpec; breaker: CircuitBreaker }>();
   for (const [key, spec] of specs) {
-    const model: GatewayModel = {
+    const model: LlmModel = {
       id: spec.id,
       name: spec.id,
       api: "openai-completions",

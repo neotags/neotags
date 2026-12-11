@@ -1,5 +1,5 @@
 {{- if .Values.networkPolicy.enabled }}
-# Ingress to the Pod: each port only from its peers. The O2 gateway answers agent runs on the agent's own
+# Ingress to the Pod: each port only from its peers. The O2 entry answers agent runs on the agent's own
 # credentials, so only OpenObserve may reach it; the x-o2-agent-key check is the second layer. The internal API on the
 # same port is for routines' CronJob Pods (and networkPolicy.jobsApi); its Bearer keys are the second layer.
 apiVersion: networking.k8s.io/v1

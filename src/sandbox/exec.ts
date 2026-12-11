@@ -6,7 +6,7 @@ import type { Decision } from "../guardrails/policy.js";
 import { checkExec, execDecision } from "../guardrails/sandbox.js";
 import { SPAN_ATTRIBUTES } from "../agent/executed.js";
 import { boundedOutput, isObj } from "../guardrails/tools.js";
-import type { SkillPack, SkillPackIndex } from "../tools/skillpacks.js";
+import type { SkillPack, SkillPackIndex } from "../skillpacks/index.js";
 import { SandboxError, type ExecEntry, type ExecResult, type Sandbox, type SlotWait } from "./types.js";
 
 export const EXEC_TOOL = "run_skill_command";

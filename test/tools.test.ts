@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { HttpOnyxClient, OnyxError } from "../src/tools/onyx.js";
-import { redact } from "../src/tools/redact.js";
-import { createSlackReader, type SlackWebApi } from "../src/tools/slack.js";
+import { HttpOnyxClient, OnyxError } from "../src/integrations/onyx.js";
+import { redact } from "../src/integrations/redact.js";
+import { createSlackReader, type SlackWebApi } from "../src/integrations/slack.js";
 
 describe("redact", () => {
   const cases: [string, string][] = [
@@ -171,7 +171,7 @@ describe("createSlackReader", () => {
 
 describe("extractJson", () => {
   it("handles bare JSON, fences, prose, and code fences inside string values", async () => {
-    const { extractJson } = await import("../src/agent/json.js");
+    const { extractJson } = await import("../src/llm/json.js");
     const obj = { a: "run:\n```\nls\n```", b: 1 };
     expect(extractJson(JSON.stringify(obj))).toEqual(obj);
     expect(extractJson("```json\n" + JSON.stringify(obj) + "\n```")).toEqual(obj);

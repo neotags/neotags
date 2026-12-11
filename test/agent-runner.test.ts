@@ -1,11 +1,11 @@
 import { obj, str } from "@earendil-works/pi-schema";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { describe, expect, it } from "vitest";
-import { createGateway } from "../src/agent/models.js";
+import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
 import { PiAgentRunner, type PiRunnerOptions } from "../src/runs/pi-runner.js";
 import { RunAbort, RunError, type RunContext, type RunInput, type RunObserver } from "../src/runs/types.js";
-import { SkillPackIndex } from "../src/tools/skillpacks.js";
+import { SkillPackIndex } from "../src/skillpacks/index.js";
 import { callTool, fail, say, scripted, transcriptText, type Reply } from "./fake-stream.js";
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
@@ -37,11 +37,11 @@ const input: RunInput = { source: "o2", sessionId: "s1", question: "why more err
 
 function setup(replies: Reply[], o: { cfg?: ReturnType<typeof cfgFor>; opts?: Partial<PiRunnerOptions> } = {}) {
   const cfg = o.cfg ?? chainCfg();
-  const gateway = createGateway(cfg);
+  const llmModels = createLlmModels(cfg);
   const stream = scripted(replies);
   const runner = new PiAgentRunner({
     jobOnly: [],
-    gateway,
+    llmModels,
     index,
     botName: "moose",
     entries: { o2: ["o2-query-assistant"] },
@@ -52,7 +52,7 @@ function setup(replies: Reply[], o: { cfg?: ReturnType<typeof cfgFor>; opts?: Pa
     sleep: async () => {},
     ...o.opts,
   });
-  return { runner, stream, gateway };
+  return { runner, stream, llmModels };
 }
 
 function ctxFor(o: { signal?: AbortSignal; maxSteps?: number; softDeadline?: number; maxInputTokens?: number } = {}) {
@@ -74,7 +74,7 @@ function ctxFor(o: { signal?: AbortSignal; maxSteps?: number; softDeadline?: num
 
 describe("PiAgentRunner", () => {
   it("answers a question without tools in one request at the chain's effort", async () => {
-    const { runner, stream, gateway } = setup([say("It is the deploy.")]);
+    const { runner, stream, llmModels } = setup([say("It is the deploy.")]);
     const { ctx, deltas } = ctxFor();
     const out = await runner.run(input, ctx);
     expect(out).toMatchObject({ state: "done", answer: "It is the deploy.", steps: 0, toolCalls: 0, model: "flash-model", effort: "high" });
@@ -82,7 +82,7 @@ describe("PiAgentRunner", () => {
     expect(deltas.join("")).toBe("It is the deploy.");
     expect(stream.calls).toHaveLength(1);
     expect(stream.calls[0]!.options?.reasoning).toBe("high");
-    expect(gateway.policy.steps("agent")[0]!.breaker.state).toBe("closed");
+    expect(llmModels.policy.steps("agent")[0]!.breaker.state).toBe("closed");
   });
 
   it("puts entry packs and the pack index in the system prompt, and untrusted input in tags", async () => {
@@ -199,11 +199,11 @@ describe("PiAgentRunner", () => {
   });
 
   it("fails as model_error once retries are spent, and the failure counts on the breaker", async () => {
-    const { runner, gateway } = setup(["hang", "hang"], { opts: { firstTokenTimeoutMs: 10 } });
+    const { runner, llmModels } = setup(["hang", "hang"], { opts: { firstTokenTimeoutMs: 10 } });
     const err = await runner.run(input, ctxFor().ctx).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(RunError);
     expect(err).toMatchObject({ kind: "model_error", message: expect.stringMatching(/no first token/) });
-    expect(gateway.policy.steps("agent")[0]!.breaker.state).toBe("open");
+    expect(llmModels.policy.steps("agent")[0]!.breaker.state).toBe("open");
     // Next run: the breaker is open, so it fails fast without a request.
     const next = await runner.run(input, ctxFor().ctx).catch((e: unknown) => e);
     expect(next).toMatchObject({ kind: "model_unavailable" });
@@ -211,26 +211,26 @@ describe("PiAgentRunner", () => {
 
   it("does not count a rejected request (context too long) against the model", async () => {
     for (const m of ["400 maximum context length exceeded", "400 messages are too long", "400 prompt_too_long"]) {
-      const { runner, gateway } = setup([fail(m)]);
+      const { runner, llmModels } = setup([fail(m)]);
       await expect(runner.run(input, ctxFor().ctx)).rejects.toMatchObject({ kind: "model_error" });
-      expect(gateway.policy.steps("agent")[0]!.breaker.state).toBe("closed");
+      expect(llmModels.policy.steps("agent")[0]!.breaker.state).toBe("closed");
     }
   });
 
   it("retries a gateway timeout and counts it against the model, though its message says \"too long\"", async () => {
-    const { runner, gateway, stream } = setup([fail("model took too long to respond"), fail("model took too long to respond")]);
+    const { runner, llmModels, stream } = setup([fail("model took too long to respond"), fail("model took too long to respond")]);
     await expect(runner.run(input, ctxFor().ctx)).rejects.toMatchObject({ kind: "model_error" });
     expect(stream.calls).toHaveLength(2);
-    expect(gateway.policy.steps("agent")[0]!.breaker.state).toBe("open");
+    expect(llmModels.policy.steps("agent")[0]!.breaker.state).toBe("open");
   });
 
   it("returns cancelled when its signal is aborted mid-request", async () => {
     const ac = new AbortController();
-    const { runner, gateway } = setup(["hang"]);
+    const { runner, llmModels } = setup(["hang"]);
     const p = runner.run(input, ctxFor({ signal: ac.signal }).ctx);
     setTimeout(() => ac.abort(new RunAbort("cancelled", "client disconnected")), 10);
     await expect(p).resolves.toMatchObject({ state: "cancelled", reason: "client disconnected" });
-    expect(gateway.policy.steps("agent")[0]!.breaker.state).toBe("closed");
+    expect(llmModels.policy.steps("agent")[0]!.breaker.state).toBe("closed");
   });
 
   it("answers with the draft when the deadline aborts the final turn", async () => {

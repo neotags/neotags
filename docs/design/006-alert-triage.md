@@ -87,7 +87,7 @@ O2. A posting system that copies the `o2_alert` object onto its posts (O2's webh
 Prerequisite: the production bot holds the app's Socket Mode connection (one app, one connection), and alert
 channels invite the bot.
 
-Adds: `src/inbox/` (event types, Slack metadata source, dedupe), `src/gateway/slack.ts` (the two metadata events,
+Adds: `src/inbox/` (event types, Slack metadata source, dedupe), `src/entries/slack.ts` (the two metadata events,
 `reaction_added`, `reaction_removed`), config `triage.channels`, manifest changes.
 
 ## 3. Grouping, in code
@@ -251,7 +251,7 @@ counts), an event `neotags.feedback` on the run's trace, and a log line for dash
 ephemeral "recorded". An export script turns rated runs into eval cases: the facts pack and alert as input, the
 verdict and rating as labels, and the reason as the rubric hint.
 
-Adds: the `triage:rate` action and modal in `src/gateway/slack.ts`, `src/triage/feedback.ts`, scopes
+Adds: the `triage:rate` action and modal in `src/entries/slack.ts`, `src/triage/feedback.ts`, scopes
 `reactions:read`, the export script.
 
 ## 8. Safety and budgets
@@ -288,7 +288,7 @@ Each step ships behind `triage.enabled` and `triage.channels`, first on staging.
 
 What step 1 implements, and where it differs from §2 to §7:
 
-- **Entry** (`src/triage/event.ts`, `src/gateway/slack.ts`): the two metadata events, parsed with a strict schema
+- **Entry** (`src/triage/event.ts`, `src/entries/slack.ts`): the two metadata events, parsed with a strict schema
   (payload `v: 1`); a malformed payload or another event type is dropped. Only a firing's posts (`status: firing`,
   not an edit, `refire_count: 0`) in `triage.channels` count, from an O2 platform in `triage.platforms` (matched on
   the payload's `base_url`) and an org listed for it; that org's MCP server is the run's only one. One bot can
@@ -305,7 +305,7 @@ What step 1 implements, and where it differs from §2 to §7:
   (`RESOLVED`, `[ok]`, `已恢复`, a resolved status line) are skipped. The run gets the message and a note that the
   rule id and onset are unknown; the reply's footer says "identified from the message text". The run record is
   `triage/<day>/text-<hash>/`.
-- **On request** (`TriageService.onCommand`, `src/gateway/slack.ts`): `@bot triage` (also `triage this`, `triage
+- **On request** (`TriageService.onCommand`, `src/entries/slack.ts`): `@bot triage` (also `triage this`, `triage
   it`, each with `again`; nothing longer, so a question about an alert stays a question) in a thread of a triage
   channel, from a user the Slack allowlists admit. The bot reads the thread's first message with
   `include_all_metadata`: its `o2_alert` metadata gives the exact firing; a bot post that links to a listed
@@ -336,10 +336,10 @@ What step 1 implements, and where it differs from §2 to §7:
   its turns; the triage replies are the memory and follow-up replies that never answered aren't turns; the latest
   20). The memory is the answer the reply shows, `detail` included, a burst's groups, the alert folders its run
   learned, and that run's evidence, each entry with the query and window that ran and its output's first 1000
-  characters: kept in the registry (`triage:memory:<firing>`) just before the final reply, else rebuilt from
+  characters: kept in the triage state (`triage:memory:<firing>`) just before the final reply, else rebuilt from
   `run.json` (a restart, past 24 hours). The follow-up's ledger starts after the memory's ids, so the answer cites
   both and each becomes a numbered O2 link, as in the triage reply (the triage's labels, else what ran); an answered
-  follow-up's own queries join the memory in the registry (up to 120 entries), so the next follow-up can cite them.
+  follow-up's own queries join the memory in the triage state (up to 120 entries), so the next follow-up can cite them.
   It answers in the channel's language (`triage.channelLanguages`), not the question's. The bot replies "looking
   into it" at once and replaces that with the answer, the references and the query count, or with why there is none
   (a run the run manager refused says why); its metadata marks it a follow-up (and, once answered, `answered`), so
@@ -347,11 +347,11 @@ What step 1 implements, and where it differs from §2 to §7:
   ephemeral line instead, in the channel's language, pointing to `triage again`. Mentions reach triage through the
   router's `triage` and `triage-followup` routes (SRE-114): in a triaged thread a question is a follow-up, and a request
   for another route ("record this", a KB question) reaches that route.
-- **One triage per firing, every thread** (`src/triage/registry.ts`): an alert with several Slack destinations
+- **One triage per firing, every thread** (`src/triage/state.ts`): an alert with several Slack destinations
   posts the same firing to several channels. Each post's thread joins the firing; the first event claims it, and
   that Pod runs the triage once and posts or updates the reply in every thread that has joined. A thread whose
   event reaches another Pod, or arrives later, posts the current state itself and keeps its reply up to date until
-  the final one. The registry (threads, replies, the latest rendered state, the claim) is in Redis when configured,
+  the final one. The triage state (`TriageState`: threads, replies, the latest rendered state, the claim) is in Redis when configured,
   else in the Pod, for 24 hours; while Redis fails a Pod falls back to its own, so a firing may be triaged twice,
   never not at all.
 - **Alert bursts** (step 2's first part, `triage.burst`): a multi-dimensional O2 alert posts one message per firing
@@ -376,7 +376,7 @@ What step 1 implements, and where it differs from §2 to §7:
   member's check is in memory, so it is lost too if the member's Pod restarts first. The triage reply names the
   groups under the verdict: the labels they share once, then each group by the labels that tell it apart, as many as
   fit (at most 20), then a count of the rest. Only O2's own posts form bursts: text alerts have no alert id (their
-  title window already joins them), and `@bot triage` triages the thread's firing alone. A burst is in the registry
+  title window already joins them), and `@bot triage` triages the thread's firing alone. A burst is in the triage state
   with the firing (Redis across Pods). The bot's posts are spaced a second apart per channel
   (`src/triage/slack.ts`), Slack's rate for `chat.postMessage`, so a burst's replies queue instead of being retried
   after a rate limit; the pacing is per Pod, and edits aren't paced (`chat.update` has no per-channel limit). Bursts

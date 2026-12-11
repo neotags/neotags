@@ -1,7 +1,7 @@
 import type { Logger } from "pino";
-import type { LlmClient } from "../agent/llm.js";
-import type { OnyxClient } from "../tools/onyx.js";
-import type { SlackReader } from "../tools/slack.js";
+import type { LlmClient } from "../llm/client.js";
+import type { OnyxClient } from "../integrations/onyx.js";
+import type { SlackReader } from "../integrations/slack.js";
 import type { Notifier, Task } from "../task.js";
 
 export interface SkillContext {
@@ -32,7 +32,7 @@ export interface SkillAction {
   channel: string;
 }
 
-export interface ScriptedSkill {
+export interface CodeSkill {
   /** Stable id; also the Slack action-id prefix (`<name>:<action>`). */
   name: string;
   /** One line the router LLM uses to decide when this skill applies. */

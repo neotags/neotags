@@ -2,11 +2,11 @@ import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trac
 import { describe, expect, it } from "vitest";
 import { MemoryArtifactStore, PreconditionError } from "../src/artifacts/index.js";
 import { loadConfig } from "../src/config/index.js";
-import { createInternalApi } from "../src/gateway/internal.js";
-import { createPortServer } from "../src/gateway/http.js";
+import { createInternalApi } from "../src/entries/internal.js";
+import { createPortServer } from "../src/entries/http.js";
 import { classifyInput } from "../src/routines/engine.js";
 import { acquireLease, LEASE_TIMING, type LeaseTiming } from "../src/routines/lease.js";
-import type { Outbox } from "../src/routines/outbox.js";
+import type { Outbox } from "../src/routines/delivery.js";
 import { AGENT_OUTPUT_SCHEMA, createRoutines, FireError } from "../src/routines/period.js";
 import type { RunRecord } from "../src/routines/records.js";
 import { routineTypes } from "../src/routines/types.js";
@@ -17,7 +17,7 @@ import { SkillExecutor } from "../src/sandbox/exec.js";
 import { Slots } from "../src/sandbox/slots.js";
 import type { ExecResult, Sandbox } from "../src/sandbox/types.js";
 import { startTelemetry } from "../src/telemetry/index.js";
-import { SkillPackIndex, type SkillPack } from "../src/tools/skillpacks.js";
+import { SkillPackIndex, type SkillPack } from "../src/skillpacks/index.js";
 
 const exporter = new InMemorySpanExporter();
 const telemetry = startTelemetry({ exporter })!;

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config/index.js";
 import { entryVersions } from "../src/runs/index.js";
 import { systemPrompt } from "../src/runs/prompt.js";
-import { loadSkillPacks, packsVersion, parseSkillMd, skillPackTools } from "../src/tools/skillpacks.js";
+import { loadSkillPacks, packsVersion, parseSkillMd, skillPackTools } from "../src/skillpacks/index.js";
 
 let dir: string;
 let outside: string;

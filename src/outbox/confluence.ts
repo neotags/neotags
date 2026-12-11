@@ -1,6 +1,6 @@
 import type { Config } from "../config/index.js";
-import { DeliveryError, type DeliveryContext, type DeliveryResult } from "../routines/outbox.js";
-import { redact } from "../tools/redact.js";
+import { DeliveryError, type DeliveryContext, type DeliveryResult } from "../routines/delivery.js";
+import { redact } from "../integrations/redact.js";
 import type { Bundle } from "./bundle.js";
 
 // Confluence delivery (S-D10), Confluence Cloud REST v2 (v1 for attachments, which v2 cannot upload). Steps, each

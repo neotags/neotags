@@ -7,7 +7,7 @@ import { createKbCollect } from "../src/skills/kb-collect/index.js";
 import { createKbFiles } from "../src/skills/kb-files/index.js";
 import type { SkillContext } from "../src/skills/types.js";
 import type { Notifier, Task } from "../src/task.js";
-import type { SlackMessage, SlackReader } from "../src/tools/slack.js";
+import type { SlackMessage, SlackReader } from "../src/integrations/slack.js";
 import { routerFor } from "./router-fakes.js";
 
 const log = pino({ level: "silent" });
@@ -125,7 +125,7 @@ describe("routing in a triage channel's thread", () => {
     expect(s.system()).not.toMatch(/triage-followup/);
   });
 
-  it("lets a failing triage hook fail the task, for the gateway to report and retry", async () => {
+  it("lets a failing triage hook fail the task, for the Slack entry to report and retry", async () => {
     const s = setup({ messages: [alertRoot, triageReply()], llm: ['{"route":"triage-followup"}'] });
     s.hooks.onFollowUp.mockRejectedValueOnce(new Error("redis down"));
     await expect(s.router.handle(s.task("why?"))).rejects.toThrow(/redis down/);

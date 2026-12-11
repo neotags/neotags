@@ -1,20 +1,20 @@
 import type { Logger } from "pino";
-import type { LlmClient } from "../src/agent/llm.js";
+import type { LlmClient } from "../src/llm/client.js";
 import type { Config } from "../src/config/index.js";
 import { Router } from "../src/router/index.js";
 import { buildRoutes } from "../src/router/registry.js";
 import type { TriageRouteHooks } from "../src/router/routes.js";
 import type { RunManager } from "../src/runs/index.js";
-import type { ScriptedSkill, SkillContext } from "../src/skills/types.js";
+import type { CodeSkill, SkillContext } from "../src/skills/types.js";
 import type { Notifier } from "../src/task.js";
-import type { SlackReader } from "../src/tools/slack.js";
+import type { SlackReader } from "../src/integrations/slack.js";
 
 /** A Router over the registry built from `skills` (and `routes` config), as the server builds it. */
 export function routerFor(o: {
   botName: string;
   notifier: Notifier;
   log: Logger;
-  skills: ScriptedSkill[];
+  skills: CodeSkill[];
   context: () => SkillContext | undefined;
   llm?: LlmClient | undefined;
   slack?: SlackReader;

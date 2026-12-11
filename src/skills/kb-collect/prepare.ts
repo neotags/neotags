@@ -1,5 +1,5 @@
-import { redact } from "../../tools/redact.js";
-import type { SlackMessage } from "../../tools/slack.js";
+import { redact } from "../../integrations/redact.js";
+import type { SlackMessage } from "../../integrations/slack.js";
 
 /** A thread message after filtering and redaction, numbered so summaries can cite it as `#n`. */
 export interface Msg {

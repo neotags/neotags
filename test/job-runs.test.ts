@@ -2,7 +2,7 @@ import { TraceFlags } from "@opentelemetry/api";
 import { InMemorySpanExporter, type ReadableSpan } from "@opentelemetry/sdk-trace";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { createGateway } from "../src/agent/models.js";
+import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
 import { jobOnlyPacks } from "../src/runs/index.js";
 import { createJobRunner, JobRequestError, type JobRunRequest } from "../src/runs/job.js";
@@ -11,7 +11,7 @@ import { outputValidator, SUBMIT_TOOL, submitOutputTool } from "../src/runs/outp
 import { PiAgentRunner } from "../src/runs/pi-runner.js";
 import type { AgentRunner, RunContext, RunInput, RunOutcome } from "../src/runs/types.js";
 import { startTelemetry } from "../src/telemetry/index.js";
-import { SkillPackIndex } from "../src/tools/skillpacks.js";
+import { SkillPackIndex } from "../src/skillpacks/index.js";
 import { getCurrentTools } from "@earendil-works/pi-ai";
 import { callTool, fail, say, scripted, transcriptText, type Reply } from "./fake-stream.js";
 
@@ -103,9 +103,9 @@ function ctxFor(o: { maxSteps?: number; signal?: AbortSignal } = {}): RunContext
 
 function piRunner(replies: Reply[], cfg = cfgFor(), jobOnly: string[] = []) {
   const stream = scripted(replies);
-  const gateway = createGateway(cfg);
+  const llmModels = createLlmModels(cfg);
   const runner = new PiAgentRunner({
-    gateway,
+    llmModels,
     index,
     botName: "moose",
     entries: {},
@@ -116,7 +116,7 @@ function piRunner(replies: Reply[], cfg = cfgFor(), jobOnly: string[] = []) {
     streamFn: stream,
     sleep: async () => {},
   });
-  return { runner, stream, gateway };
+  return { runner, stream, llmModels };
 }
 
 const good = { notify: true, summary: "two problems" };
@@ -504,10 +504,10 @@ describe("runJob", () => {
 
   it("sends a model-unavailable run through the job chain's breaker", async () => {
     const cfg = cfgFor();
-    const { runner, gateway } = piRunner([fail("upstream 500")], cfg);
+    const { runner, llmModels } = piRunner([fail("upstream 500")], cfg);
     await expect(runner.run(job(), ctxFor())).rejects.toThrow();
-    expect(gateway.policy.steps("job")[0]!.breaker.state).toBe("open");
-    expect(gateway.policy.steps("agent")[0]!.breaker.state).toBe("closed");
+    expect(llmModels.policy.steps("job")[0]!.breaker.state).toBe("open");
+    expect(llmModels.policy.steps("agent")[0]!.breaker.state).toBe("closed");
     await expect(runner.run(job(), ctxFor())).rejects.toMatchObject({ kind: "model_unavailable" });
   });
 });

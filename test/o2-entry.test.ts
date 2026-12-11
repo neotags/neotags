@@ -6,19 +6,19 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { Logger } from "pino";
 import { afterEach, describe, expect, it } from "vitest";
 import { EXECUTED_ARGS, RESULT_DATA } from "../src/agent/executed.js";
-import { createGateway } from "../src/agent/models.js";
+import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
-import { boundedContext, boundedHistory, createO2Gateway, orgNotes, type O2Gateway, type O2GatewayOptions } from "../src/gateway/o2.js";
-import { cap, resultSummary, title } from "../src/gateway/o2-events.js";
+import { boundedContext, boundedHistory, createO2Entry, orgNotes, type O2Entry, type O2EntryOptions } from "../src/entries/o2.js";
+import { cap, resultSummary, title } from "../src/entries/o2-events.js";
 import { answerLang } from "../src/lang.js";
 import { RunManager, type RunManagerOptions } from "../src/runs/manager.js";
 import { PiAgentRunner } from "../src/runs/pi-runner.js";
 import { systemPrompt } from "../src/runs/prompt.js";
 import { RunError, type AgentRunner, type RunContext, type RunInput, type RunOutcome } from "../src/runs/types.js";
-import { SkillPackIndex } from "../src/tools/skillpacks.js";
+import { SkillPackIndex } from "../src/skillpacks/index.js";
 import { callTool, say, scripted, type Reply } from "./fake-stream.js";
 
-// The O2 gateway against the SSE contract (docs/design/002-o2-gateway-contract.md) and its fixtures.
+// The O2 entry against the SSE contract (docs/design/002-o2-gateway-contract.md) and its fixtures.
 const fixtures = join(import.meta.dirname, "fixtures", "o2");
 const request = JSON.parse(readFileSync(join(fixtures, "request", "query-request.json"), "utf8")) as {
   headers: Record<string, string>;
@@ -162,7 +162,7 @@ const withLimit = (args: Record<string, unknown>) => {
   return { ...args, request_body: { query: { ...q, sql: `${q.sql as string}\nLIMIT 100`, size: 100 } } };
 };
 
-let gateways: O2Gateway[] = [];
+let gateways: O2Entry[] = [];
 afterEach(async () => {
   for (const g of gateways) g.stopAccepting();
   await Promise.all(gateways.map((g) => g.close(0)));
@@ -173,7 +173,7 @@ const logs: { level: string; obj: unknown; msg: string }[] = [];
 const record = (level: string) => (obj: unknown, msg?: string) => void logs.push({ level, obj, msg: msg ?? "" });
 const log = { info: record("info"), warn: record("warn"), error: record("error") } as unknown as Pick<Logger, "info" | "warn" | "error">;
 
-async function serve(runner: AgentRunner, o: Partial<RunManagerOptions> & { pingMs?: number; gw?: Partial<typeof cfg.o2Gateway>; images?: O2GatewayOptions["images"] } = {}) {
+async function serve(runner: AgentRunner, o: Partial<RunManagerOptions> & { pingMs?: number; gw?: Partial<typeof cfg.o2Gateway>; images?: O2EntryOptions["images"] } = {}) {
   const runs = new RunManager({
     runner,
     concurrency: 4,
@@ -185,7 +185,7 @@ async function serve(runner: AgentRunner, o: Partial<RunManagerOptions> & { ping
     abortGraceMs: 200,
     ...o,
   });
-  const g = createO2Gateway({ cfg: { ...cfg.o2Gateway, ...o.gw }, key: KEY, runs, log, ...(o.pingMs && { pingMs: o.pingMs }), ...(o.images && { images: o.images }) });
+  const g = createO2Entry({ cfg: { ...cfg.o2Gateway, ...o.gw }, key: KEY, runs, log, ...(o.pingMs && { pingMs: o.pingMs }), ...(o.images && { images: o.images }) });
   gateways.push(g);
   await g.listen(0, "127.0.0.1");
   const url = `http://127.0.0.1:${(g.server.address() as AddressInfo).port}`;
@@ -196,7 +196,7 @@ function piRunner(replies: Reply[], tools: AgentTool<any>[]) {
   const stream = scripted(replies);
   const runner = new PiAgentRunner({
     jobOnly: [],
-    gateway: createGateway(cfg),
+    llmModels: createLlmModels(cfg),
     index,
     botName: "moose",
     entries: { o2: ["o2-query-assistant"] },
@@ -237,7 +237,7 @@ function post(url: string, o: { path?: string; key?: string | null; body?: unkno
 }
 const firstTurn = (query: string, extra: Record<string, unknown> = {}) => ({ ...request.body, history: null, query, ...extra });
 
-describe("O2 gateway: a full turn", () => {
+describe("O2 entry: a full turn", () => {
   it("streams cards, evidence, navigation and complete in the fixtures' shape", async () => {
     const searchArgs = { request_body: { query: { sql: SQL, start_time: T0, end_time: T1 } } };
     const { runner, stream } = piRunner(
@@ -466,7 +466,7 @@ describe("O2 gateway: a full turn", () => {
   });
 });
 
-describe("O2 gateway: before the stream", () => {
+describe("O2 entry: before the stream", () => {
   const { runner } = stubRunner(async () => ({ state: "done", answer: "ok", steps: 0, toolCalls: 0, usage: { inputTokens: 0, outputTokens: 0 } }));
 
   it.each([
@@ -549,7 +549,7 @@ describe("O2 gateway: before the stream", () => {
   });
 });
 
-describe("O2 gateway: ends of a run", () => {
+describe("O2 entry: ends of a run", () => {
   it("cancels the run when the client disconnects", async () => {
     const { runner } = stubRunner(hang);
     const { url, runs } = await serve(runner);
@@ -684,7 +684,7 @@ describe("O2 gateway: ends of a run", () => {
   });
 });
 
-describe("O2 gateway: feedback", () => {
+describe("O2 entry: feedback", () => {
   it("records a vote as one log event and answers {}", async () => {
     const { runner } = stubRunner(hang);
     const { url } = await serve(runner);
@@ -823,7 +823,7 @@ describe("answer language (D13)", () => {
 });
 
 describe("config", () => {
-  it("needs O2_AGENT_API_KEY when the O2 gateway is on, and org servers that exist", () => {
+  it("needs O2_AGENT_API_KEY when the O2 entry is on, and org servers that exist", () => {
     expect(() => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", NEOTAGS_CONFIG: "f" }, () => "o2Gateway: { enabled: true }")).toThrow(/O2_AGENT_API_KEY/);
     expect(() => loadConfig({ ...base, NEOTAGS_CONFIG: "f" }, () => "o2Gateway: { orgs: { default: nope } }")).toThrow(/not in mcp.servers/);
     const twoOrgsOneServer = `mcp:\n  servers: [{ name: o2, url: "http://o2.test/mcp", allowTools: [SearchSQL] }]\no2Gateway: { orgs: { default: o2, other: o2 } }`;
@@ -833,7 +833,7 @@ describe("config", () => {
   });
 });
 
-describe("O2 gateway: as the user (o2Gateway.auth user)", () => {
+describe("O2 entry: as the user (o2Gateway.auth user)", () => {
   const ok = async (): Promise<RunOutcome> => ({ state: "done", answer: "ok", steps: 0, toolCalls: 0, usage: { inputTokens: 0, outputTokens: 0 } });
   // o2ut.<base64url claims>.<base64url mac>, built so no token-like literal is in the source.
   const b64 = (v: string) => Buffer.from(v).toString("base64url");
@@ -914,7 +914,7 @@ describe("O2 gateway: as the user (o2Gateway.auth user)", () => {
   });
 });
 
-describe("O2 gateway: pasted images", () => {
+describe("O2 entry: pasted images", () => {
   const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]).toString("base64");
   const limits = { maxCount: 2, maxBytes: 1024, maxTotalBytes: 2048 };
   const done = async () => ({ state: "done" as const, answer: "ok", steps: 0, toolCalls: 0, usage: { inputTokens: 0, outputTokens: 0 } });

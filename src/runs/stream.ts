@@ -5,8 +5,8 @@ import {
   type AssistantMessageEvent,
   type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
-import { isTransientError, mergeBody } from "../agent/llm.js";
-import type { ChainStep } from "../agent/models.js";
+import { isTransientError, mergeBody } from "../llm/client.js";
+import type { ChainStep } from "../llm/models.js";
 import type { Effort } from "../config/index.js";
 import { abortableSleep } from "../sleep.js";
 

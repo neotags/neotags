@@ -5,11 +5,11 @@ import { diag } from "@opentelemetry/api";
 import { ExportResultCode, type ExportResult } from "@opentelemetry/core";
 import { tracedStreamFn } from "../src/agent/index.js";
 import { endChatSpan, inSpan, MAX_PROMPT_CHARS, recordedPrompt, startChatSpan } from "../src/telemetry/spans.js";
-import { PiLlmClient } from "../src/agent/llm.js";
-import { createGateway } from "../src/agent/models.js";
+import { PiLlmClient } from "../src/llm/client.js";
+import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
 import { routerFor } from "./router-fakes.js";
-import type { ScriptedSkill, SkillContext } from "../src/skills/types.js";
+import type { CodeSkill, SkillContext } from "../src/skills/types.js";
 import type { Task } from "../src/task.js";
 import { messageText, thinkingChars } from "../src/agent/message.js";
 import { ReportingExporter, startTelemetry, telemetryResource, tracingEnabled } from "../src/telemetry/index.js";
@@ -26,7 +26,7 @@ const flushed = async (): Promise<ReadableSpan[]> => {
 const log = pino({ level: "silent" });
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
 // Single-model setup: every chain runs on m1, without effort.
-const { policy } = createGateway(loadConfig({ ...base, LLM_MODEL: "m1" }));
+const { policy } = createLlmModels(loadConfig({ ...base, LLM_MODEL: "m1" }));
 /** A span's `gen_ai.input.messages` or `gen_ai.output.messages`, parsed. */
 const messages = (s: ReadableSpan, key: "input" | "output") => JSON.parse(String(s.attributes[`gen_ai.${key}.messages`])) as Record<string, unknown>[];
 
@@ -98,7 +98,7 @@ describe("traces", () => {
       .mockResolvedValueOnce(msg({ stopReason: "error", errorMessage: "503 upstream" }))
       .mockResolvedValueOnce(msg());
     const llm = new PiLlmClient({ complete, timeoutMs: 1000, maxRetries: 1, sleep: async () => {}, policy });
-    const skill: ScriptedSkill = {
+    const skill: CodeSkill = {
       name: "echo",
       description: "echo",
       run: async (_task, ctx) => void (await ctx.llm.chat([{ role: "user", content: "secret thread" }], { purpose: "answer" })),
@@ -132,8 +132,8 @@ describe("traces", () => {
 
     const [routing, failed, answer] = chats;
     expect(intent!.parentSpanContext?.spanId).toBe(root!.spanContext().spanId);
-    expect(intent!.attributes).toMatchObject({ "neotags.intent.route": "echo", "neotags.intent.kind": "scripted", "neotags.intent.via": "llm", "neotags.intent.skill": "echo", "neotags.intent.matched": true, "neotags.intent.files": 0, "neotags.intent.bound": false });
-    expect(skillSpan!.attributes).toMatchObject({ "neotags.route": "echo", "neotags.route.kind": "scripted" });
+    expect(intent!.attributes).toMatchObject({ "neotags.intent.route": "echo", "neotags.intent.kind": "code", "neotags.intent.via": "llm", "neotags.intent.skill": "echo", "neotags.intent.matched": true, "neotags.intent.files": 0, "neotags.intent.bound": false });
+    expect(skillSpan!.attributes).toMatchObject({ "neotags.route": "echo", "neotags.route.kind": "code" });
     expect(routing!.parentSpanContext?.spanId).toBe(intent!.spanContext().spanId);
     expect(routing!.attributes).toMatchObject({ "neotags.llm.purpose": "router", "neotags.llm.chain": "gate", "gen_ai.output.type": "json" });
     expect(failed!.status).toMatchObject({ code: 2, message: "503 upstream" });

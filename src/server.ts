@@ -2,19 +2,19 @@ import { hostname } from "node:os";
 import { webApi } from "@slack/bolt";
 import { pino } from "pino";
 import { S3ArtifactStore } from "./artifacts/index.js";
-import { createLlm, type LlmClient } from "./agent/llm.js";
-import { createGateway, type Gateway } from "./agent/models.js";
+import { createLlm, type LlmClient } from "./llm/client.js";
+import { createLlmModels, type LlmModels } from "./llm/models.js";
 import { CHAINS, inputBudgetTokens, llmConfigured, loadConfig } from "./config/index.js";
 import { routinePackIssues } from "./config/routines.js";
-import { createPortServer, type PortServer, type Route } from "./gateway/http.js";
-import { createInternalApi } from "./gateway/internal.js";
-import { createMetrics } from "./gateway/metrics.js";
-import { createO2Gateway } from "./gateway/o2.js";
+import { createPortServer, type PortServer, type Route } from "./entries/http.js";
+import { createInternalApi } from "./entries/internal.js";
+import { createMetrics } from "./entries/metrics.js";
+import { createO2Entry } from "./entries/o2.js";
 import { ConfluenceApi, createOutbox, type SlackApi } from "./outbox/index.js";
 import { createRoutines, type Routines } from "./routines/period.js";
 import { routineTypes, stepPackIssues } from "./routines/types.js";
-import { createSlack } from "./gateway/slack.js";
-import { boltLogger } from "./gateway/socket.js";
+import { createSlack } from "./entries/slack.js";
+import { boltLogger } from "./entries/socket.js";
 import { startMcp, type McpHub } from "./mcp/index.js";
 import { Router } from "./router/index.js";
 import { buildRoutes, hasAgentRoutes } from "./router/registry.js";
@@ -27,9 +27,9 @@ import { setAgentVersions } from "./telemetry/spans.js";
 import { createRedis, RedisDedupe, RedisSessionLock } from "./state/redis.js";
 import { TriageService } from "./triage/service.js";
 import { o2Shortener } from "./triage/links.js";
-import { MemoryTriageRegistry, RedisTriageRegistry } from "./triage/registry.js";
+import { MemoryTriageState, RedisTriageState } from "./triage/state.js";
 import { triageSlack, type TriageWebApi } from "./triage/slack.js";
-import { HttpOnyxClient, type OnyxClient } from "./tools/onyx.js";
+import { HttpOnyxClient, type OnyxClient } from "./integrations/onyx.js";
 
 // Kubernetes sends SIGTERM then waits terminationGracePeriodSeconds (default 30s) before SIGKILL.
 const DRAIN_TIMEOUT_MS = 20_000;
@@ -44,15 +44,15 @@ if (telemetry) log.info({ captureContent: cfg.telemetry.captureContent }, "traci
 // Optional integrations: the bot still starts without them and tells users what is missing.
 let llm: LlmClient | undefined;
 let routerLlm: LlmClient | undefined;
-let gateway: Gateway | undefined;
+let llmModels: LlmModels | undefined;
 if (llmConfigured(cfg.llm)) {
-  const g = createGateway(cfg, {
+  const g = createLlmModels(cfg, {
     onBreakerChange: (model, state) =>
       state === "closed" ? log.info({ model, breaker: state }, "llm model available again") : log.warn({ model, breaker: state }, "llm model circuit breaker"),
   });
-  gateway = g;
-  llm = createLlm(cfg, { gateway: g });
-  routerLlm = createLlm(cfg, { role: "router", gateway: g });
+  llmModels = g;
+  llm = createLlm(cfg, { llmModels: g });
+  routerLlm = createLlm(cfg, { role: "router", llmModels: g });
   const chains = Object.fromEntries(
     CHAINS.map((c) => [c, g.policy.steps(c).map((s) => (s.effort ? `${s.model.id}@${s.effort}` : s.model.id))]),
   );
@@ -83,11 +83,11 @@ const skills = selectSkills(allSkills(), cfg.skills.disabled);
 log.info({ skills: skills.map((s) => s.name), disabled: cfg.skills.disabled }, "skills registered");
 
 // Alert triage (docs/design/006-alert-triage.md): started with the agent runs below, when triage.enabled. Read by the
-// Slack gateway on each alert event.
+// Slack entry on each alert event.
 let triage: TriageService | undefined;
 // Agent runs (the O2 entry, routines' internal API and agent routes): started below; routes read it on each request.
 let runs: RunManager | undefined;
-const slackGateway = createSlack(cfg, log, ({ notifier, slack }) =>
+const slackEntry = createSlack(cfg, log, ({ notifier, slack }) =>
   new Router({
     botName: cfg.bot.name,
     notifier,
@@ -141,7 +141,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   let code = exitCode;
   port?.drain();
   try {
-    await slackGateway.stop(); // stop accepting new events
+    await slackEntry.stop(); // stop accepting new events
   } catch (err) {
     log.error({ err }, "failed to stop cleanly");
     code = 1;
@@ -151,7 +151,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
   // Routine periods are interrupted at once, not failed: their lease is released and the fire command submits the
   // period again, to a Pod that is not going away.
   const [tasksDone, runsDone, periodsDone, triagesDone] = await Promise.all([
-    slackGateway.drain(hasAgentRoutes(cfg) ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS),
+    slackEntry.drain(hasAgentRoutes(cfg) ? cfg.agent.drainSec * 1000 : DRAIN_TIMEOUT_MS),
     runs?.drain(cfg.agent.drainSec * 1000) ?? true,
     routines?.drain(DRAIN_TIMEOUT_MS) ?? true,
     triage?.drain(cfg.agent.drainSec * 1000) ?? true,
@@ -191,7 +191,7 @@ async function shutdown(sig: string, exitCode = 0, cause?: unknown) {
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => void shutdown(sig));
 
 if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
-  if (!gateway) log.error("o2Gateway, jobsApi or an agent route is configured but no LLM is; agent runs are not started");
+  if (!llmModels) log.error("o2Gateway, jobsApi or an agent route is configured but no LLM is; agent runs are not started");
   else {
     const index = await loadConfiguredSkillPacks(cfg, log);
     const packIssues = [...routinePackIssues(cfg.routines, (p) => index.get(p)?.sandbox !== undefined), ...stepPackIssues(cfg, index)];
@@ -201,18 +201,18 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
     log.info({ versions }, "agent versions");
     mcp = await startMcp(cfg, log);
     const executor = createSkillExecutor(cfg, index, log);
-    runs = createRunManager(cfg, { gateway, index, log, mcp, executor, ...(sessionLock && { sessionLock }) });
+    runs = createRunManager(cfg, { llmModels, index, log, mcp, executor, ...(sessionLock && { sessionLock }) });
     const routes: Record<string, Route> = {};
     let jobSlots: Slots | undefined;
-    if (cfg.o2Gateway.enabled) routes["/o2_agent/"] = createO2Gateway({
+    if (cfg.o2Gateway.enabled) routes["/o2_agent/"] = createO2Entry({
       cfg: cfg.o2Gateway,
       key: cfg.secrets.o2AgentKey!,
       runs,
       log,
-      ...(cfg.agent.images.enabled && { images: { limits: cfg.agent.images, sees: () => gateway.policy.sees("agent") } }),
+      ...(cfg.agent.images.enabled && { images: { limits: cfg.agent.images, sees: () => llmModels.policy.sees("agent") } }),
     }).route;
     if (cfg.jobsApi.enabled) {
-      const g = gateway;
+      const g = llmModels;
       const r = runs;
       const jobs = createJobRunner({ cfg, runs, log, modelAvailable: () => g.policy.steps("job").some((s) => s.breaker.state !== "open") });
       jobSlots = jobs.slots;
@@ -249,8 +249,8 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
       triage = new TriageService({
         cfg,
         runs,
-        slack: triageSlack(slackGateway.app.client as unknown as TriageWebApi),
-        registry: redis ? new RedisTriageRegistry(redis, log) : new MemoryTriageRegistry(),
+        slack: triageSlack(slackEntry.app.client as unknown as TriageWebApi),
+        state: redis ? new RedisTriageState(redis, log) : new MemoryTriageState(),
         ...(bucket && { store: new S3ArtifactStore({ bucket }) }),
         ...(versions.triage && { version: versions.triage }),
         captureContent: cfg.telemetry.captureContent,
@@ -266,5 +266,5 @@ if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg)) {
   }
 }
 
-await slackGateway.start((err) => void shutdown("slack-token-refused", 1, err));
+await slackEntry.start((err) => void shutdown("slack-token-refused", 1, err));
 log.info({ port: cfg.slack.port, bot: cfg.bot.name, mode: cfg.slack.mode }, "neotags started");

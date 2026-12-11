@@ -18,7 +18,7 @@ import {
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { messageText, thinkingChars } from "../agent/message.js";
-import { redact } from "../tools/redact.js";
+import { redact } from "../integrations/redact.js";
 import { PACKAGE_VERSION } from "../version.js";
 
 // A proxy until startTelemetry registers a provider; a no-op when tracing is off.
@@ -682,7 +682,7 @@ export interface TriageSpanOutcome {
   groupKeys?: string[];
   result?: { verdict: string; confidence: string; urgency: string; revision?: string };
   reason?: string;
-  /** The triage itself threw (Slack, the registry): an error span whatever the runs answered. */
+  /** The triage itself threw (Slack, the triage state): an error span whatever the runs answered. */
   error?: string;
   /** The context both runs got and the answer shown, as JSON; recorded only with captureContent. */
   input: string;

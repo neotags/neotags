@@ -7,7 +7,7 @@ import { EXECUTED_ARGS, RESULT_DATA } from "../agent/executed.js";
 import type { Config } from "../config/index.js";
 import { mcpToolName, type McpGuard } from "../guardrails/tools.js";
 import type { Credential, RunMcpAccess } from "../runs/types.js";
-import { redact } from "../tools/redact.js";
+import { redact } from "../integrations/redact.js";
 
 export type McpServerConfig = Config["mcp"]["servers"][number];
 

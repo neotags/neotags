@@ -6,7 +6,7 @@ Routines are tasks neotags runs on its own, on a schedule (later on events), fro
 
 ## 1. Transport and authentication
 
-The internal API is served under `/internal/v1/` on the in-cluster agent port (`o2Gateway.port`, 3001), next to the O2 gateway's `/o2_agent/` (`src/gateway/http.ts` routes by path prefix; anything under `/internal/` gets this API's error shape, except the port's own 503 while draining, §9). `jobsApi.enabled` opens the port even when the O2 gateway is off.
+The internal API is served under `/internal/v1/` on the in-cluster agent port (`o2Gateway.port`, 3001), next to the O2 entry's `/o2_agent/` (`src/entries/http.ts` routes by path prefix; anything under `/internal/` gets this API's error shape, except the port's own 503 while draining, §9). `jobsApi.enabled` opens the port even when the O2 entry is off.
 
 - `Authorization: Bearer <key>`; one key per caller in `jobsApi.callers` (`{ job: { keyFromEnv: MOOSE_JOB_KEY } }`), compared in constant time. The caller whose key matched is the run's `source` (`job` today); a `source` in the body is ignored.
 - Each route accepts only its own credential: `/internal/v1/*` never accepts O2's `x-o2-agent-key`, and `/o2_agent/*` never accepts a caller's Bearer key. Startup fails when a caller's key equals another caller's or O2's.
@@ -162,7 +162,7 @@ One log line at each step's start and end (`routine`, `period`, `step`, `duratio
 
 ## 8. Delivery: the Outbox
 
-`src/outbox/` (`index.ts`: `createOutbox`, the span and log line per target, owner notices; `bundle.ts`; `slack.ts`; `confluence.ts`), behind the `Outbox` interface of `src/routines/outbox.ts`. The period decides which targets are due (`delivery`, and `notify: when_findings` with `notify: false` gives none), skips those `delivered.json` has as delivered, confirms the lease before each target, and records each outcome; the Outbox delivers one target, confirming the lease again before each step's side effect (`ctx.confirm`) and recording each step as soon as it is done (`ctx.progress`, a `delivered.json` write that is not `ok` yet). A target that fails keeps its steps' `detail`; the next attempt (a retry, or another holder) gets it as `ctx.previous` and only does what is left. After the loop the period is `delivered` when every due target is (zero included), else `failed`, and the next fire delivers only what is missing.
+`src/outbox/` (`index.ts`: `createOutbox`, the span and log line per target, owner notices; `bundle.ts`; `slack.ts`; `confluence.ts`), behind the `Outbox` interface of `src/routines/delivery.ts`. The period decides which targets are due (`delivery`, and `notify: when_findings` with `notify: false` gives none), skips those `delivered.json` has as delivered, confirms the lease before each target, and records each outcome; the Outbox delivers one target, confirming the lease again before each step's side effect (`ctx.confirm`) and recording each step as soon as it is done (`ctx.progress`, a `delivered.json` write that is not `ok` yet). A target that fails keeps its steps' `detail`; the next attempt (a retry, or another holder) gets it as `ctx.previous` and only does what is left. After the loop the period is `delivered` when every due target is (zero included), else `failed`, and the next fire delivers only what is missing.
 
 **Bundle.** A pipeline's `bundle/manifest.json` (`{notify, sections: {<section>: {<lang>: {slack, attachments}}}, confluence?: {title, body, attachments}}`, paths under `bundle/`). An agent routine's `output.json` becomes one section, `all`, in any language: `summary` is the Slack text and `report` the attachment `report.md` (and the Confluence page). A section and language the configuration names but the bundle lacks fails that target.
 
@@ -178,7 +178,7 @@ One log line at each step's start and end (`routine`, `period`, `step`, `duratio
 
 ## 9. Metrics: `GET /metrics`
 
-The agent port (`o2Gateway.port`, 3001) serves `GET /metrics` in the Prometheus text format, next to `/healthz`, without a key: the port is in-cluster only, behind the NetworkPolicy. Not on the Slack port, which is public in `events` mode. So there are metrics only where the port listens, with `o2Gateway.enabled` or `jobsApi.enabled`. They show this Pod's load and back a queueing alert; nothing scales on them. Every label value is fixed (no session, user or question), and the page is written by hand (`src/gateway/metrics.ts`), without a client library.
+The agent port (`o2Gateway.port`, 3001) serves `GET /metrics` in the Prometheus text format, next to `/healthz`, without a key: the port is in-cluster only, behind the NetworkPolicy. Not on the Slack port, which is public in `events` mode. So there are metrics only where the port listens, with `o2Gateway.enabled` or `jobsApi.enabled`. They show this Pod's load and back a queueing alert; nothing scales on them. Every label value is fixed (no session, user or question), and the page is written by hand (`src/entries/metrics.ts`), without a client library.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|

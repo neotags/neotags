@@ -7,7 +7,7 @@ import type { SkillExecutor } from "../sandbox/exec.js";
 import type { Slots } from "../sandbox/slots.js";
 import { SandboxError, type ExecResult } from "../sandbox/types.js";
 import { endRoutineStepSpan, startRoutineStepSpan } from "../telemetry/spans.js";
-import { redact } from "../tools/redact.js";
+import { redact } from "../integrations/redact.js";
 import { parseJson } from "./records.js";
 import type { RoutineType } from "./types.js";
 

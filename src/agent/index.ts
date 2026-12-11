@@ -5,7 +5,7 @@ import type { Decision } from "../guardrails/policy.js";
 import { endChatSpan, guarded, startChatSpan, ToolSpans, type ChatRequest } from "../telemetry/spans.js";
 import { executedArgs, spanAttributes } from "./executed.js";
 import { promptMessages } from "./message.js";
-import { createGateway, type Gateway } from "./models.js";
+import { createLlmModels, type LlmModels } from "../llm/models.js";
 
 /** The configured effort as a pi thinking level; unset leaves the gateway's default. */
 export const thinkingLevel = (e: Effort | undefined): ThinkingLevel | undefined => (e === undefined ? undefined : e === "none" ? "off" : e);
@@ -97,18 +97,18 @@ export function tracedStreamFn(inner: StreamFn, opts: { captureContent: boolean;
 }
 
 /** A tool-using agent on the configured gateway. Every tool call passes `guard` first. */
-export function createAgent(cfg: Config, spec: AgentSpec, gateway: Gateway = createGateway(cfg)): Agent {
-  const effort = gateway.policy.steps("agent")[0]?.effort;
+export function createAgent(cfg: Config, spec: AgentSpec, llmModels: LlmModels = createLlmModels(cfg)): Agent {
+  const effort = llmModels.policy.steps("agent")[0]?.effort;
   const level = thinkingLevel(effort);
   const tools = new ToolSpans({ captureContent: cfg.telemetry.captureContent });
   const agent = new Agent({
     initialState: {
       systemPrompt: spec.systemPrompt,
-      model: gateway.model,
+      model: llmModels.model,
       tools: spec.tools,
       ...(level && { thinkingLevel: level }),
     },
-    streamFn: tracedStreamFn(gateway.models.streamSimple.bind(gateway.models), {
+    streamFn: tracedStreamFn(llmModels.models.streamSimple.bind(llmModels.models), {
       captureContent: cfg.telemetry.captureContent,
       ...(effort && { effort }),
     }),
