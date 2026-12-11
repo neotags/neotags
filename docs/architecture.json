@@ -130,7 +130,7 @@
       "id": "skills",
       "type": "backend",
       "label": "Scripted skills",
-      "sublabel": "kb-collect · kb-files · kb-ask",
+      "sublabel": "code drives · one-shot LLM calls",
       "pos": [
         1080,
         420
@@ -143,8 +143,8 @@
     {
       "id": "agentrt",
       "type": "backend",
-      "label": "Agent runtime",
-      "sublabel": "RunManager · pi Agent · skill packs",
+      "label": "Agent runs",
+      "sublabel": "model drives · tools in a loop",
       "pos": [
         760,
         240
@@ -186,7 +186,7 @@
       "id": "llmclient",
       "type": "backend",
       "label": "LLM client",
-      "sublabel": "pi-ai · tool-less · router + skills",
+      "sublabel": "src/llm · tool-less · router + skills",
       "pos": [
         1055,
         600

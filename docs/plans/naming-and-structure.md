@@ -1,7 +1,8 @@
 # Plan: naming and structure
 
-Status: phases 1 and 2 done, phases 3-5 planned. Each phase starts when the work named in its "Pick up when" line starts, and ships inside that
-work's MR, never as a rename-only MR.
+Status: done. Phases 1 and 2 shipped with the work that touched their areas. Phases 3-5 shipped together as one
+rename-only PR: with no other work open on those files, moving everything once and reviewing it once was cheaper than
+spreading it over later MRs.
 
 ## Why
 
@@ -56,7 +57,7 @@ Pick up when: any time; it moves no code.
 - [x] Add a "Vocabulary" section to AGENTS.md with the table above.
 - [x] Update the AGENTS.md conventions line on `Task` -> router -> skill -> `Notifier` to describe entry -> route ->
       scripted skill or agent run -> delivery, and say which entries don't route yet.
-- [ ] Use the same words in `docs/architecture.json` labels the next time the diagram is regenerated for another change
+- [x] Use the same words in `docs/architecture.json` labels the next time the diagram is regenerated for another change
       ("Scripted skills: code drives, one-shot LLM calls"; "Agent runs: model drives, picks tools in a loop").
 
 ## Phase 2: routes registry (with SRE-114)
@@ -79,30 +80,31 @@ Pick up when: the generic router work (SRE-114) starts. It rewrites `src/router/
 Pick up when: the next MR that changes `src/gateway/` beyond a small fix, once open work on the Slack mention handler
 has merged.
 
-- [ ] `src/gateway/` -> `src/entries/` (slack, o2, internal, http server, metrics).
-- [ ] Prose: "O2 gateway" -> "O2 entry" in docs and comments; design doc 002's filename and the `o2Gateway` config key
-      stay.
+- [x] `src/gateway/` -> `src/entries/` (slack, o2, internal, http server, metrics).
+- [x] Prose: "O2 gateway" -> "O2 entry" in docs and comments; design doc 002's filename, the `o2Gateway` config key, the
+      historical design docs 001 and 012, and log messages stay.
 
 ## Phase 4: LLM layer
 
 Pick up when: the next change to model selection, chains or breakers.
 
-- [ ] Move `src/agent/llm.ts` (and `json.ts`, `breaker.ts` if only it uses them) to `src/llm/`, so the one-shot client
+- [x] Move `src/agent/llm.ts` (and `json.ts`, `breaker.ts` if only it uses them) to `src/llm/`, so the one-shot client
       no longer sits next to `createAgent`.
-- [ ] `Gateway` / `createGateway` / `GatewayOptions` -> `LlmModels` / `createLlmModels` / `LlmModelsOptions`, and
+- [x] `Gateway` / `createGateway` / `GatewayOptions` -> `LlmModels` / `createLlmModels` / `LlmModelsOptions`, and
       `GatewayModel` -> `LlmModel` (about 75 references in 19 files). The object is the configured model set, chains and
       breakers (config key `llm`), not the remote gateway. `GATEWAY_PROVIDER` stays: it names the remote endpoint to
       pi-ai.
-- [ ] In code only, the `gate` chain reads as the router's chain (`ROUTER_CHAIN = "gate"`); the config key stays.
+- [x] In code only, the `gate` chain reads as the router's chain (`ROUTER_CHAIN = "gate"`); the config key stays.
 
 ## Phase 5: integrations and small collisions
 
 Pick up when: touching the files involved for another reason.
 
-- [ ] `src/tools/` -> `src/integrations/` (slack, onyx, extract, redact); `skillpacks.ts` moves to its own `src/skillpacks/`,
+- [x] `src/tools/` -> `src/integrations/` (slack, onyx, extract, redact); `skillpacks.ts` moves to its own `src/skillpacks/`,
       not under `src/runs/`: routines (step packs) and the sandbox guard use it too.
-- [ ] `TriageRegistry` -> `FiringStore` (`src/triage/registry.ts` -> `firings.ts`).
-- [ ] `src/routines/outbox.ts` -> `src/routines/targets.ts`.
+- [x] `TriageRegistry` -> `FiringStore` (`src/triage/registry.ts` -> `firings.ts`).
+- [x] `src/routines/outbox.ts` -> `src/routines/delivery.ts`, not `targets.ts`: the file holds the whole Outbox contract
+      (targets, contexts, `DeliveryError`).
 
 ## Done when
 
