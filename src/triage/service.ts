@@ -295,7 +295,7 @@ function alertContext(e: AlertEvent): Record<string, unknown> {
 
 /**
  * Alert triage (docs/design/006-alert-triage.md, step 1). One triage per firing, however many channels the alert was
- * posted to: the first event of a firing claims it (TriageRegistry) and runs a first look, then the full triage; every
+ * posted to: the first event of a firing claims it (FiringStore) and runs a first look, then the full triage; every
  * thread of the firing gets one reply that shows the same result, with the same rating buttons. Runs are read-only
  * agent runs of source `triage`, limited to the alert's org's MCP server.
  */

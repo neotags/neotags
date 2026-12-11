@@ -366,7 +366,7 @@ const fileSchema = z.object({
     })
     .prefault({}),
   // The internal API for routines (`POST /internal/v1/runs`, docs/design/003-internal-run-api.md), on the O2
-  // gateway's port (o2Gateway.port), which it opens even when the O2 entry is off. In-cluster callers only.
+  // entry's port (o2Gateway.port), which it opens even when the O2 entry is off. In-cluster callers only.
   jobsApi: z
     .object({
       enabled: z.boolean().default(false),

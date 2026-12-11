@@ -2,7 +2,7 @@
 
 Status: **Draft**, phase 1 (O2) implemented · Date: 2026-12-04
 
-People paste screenshots when they ask for help: a Grafana panel, an error dialog, a query result. Today the bot cannot see them. The Slack gateway only counts a message's files (`fileCount`, `src/entries/slack.ts`), the O2 contract accepts `images` and ignores them (002 §1), the gateway models are declared `input: ["text"]` (`src/agent/models.ts`), and kb-collect / kb-files record "no OCR, images are not read" as a known limitation (001 §16). The bot then answers without the picture, as it did when a user's screenshot of an error was in the thread and the reply said it could not see it.
+People paste screenshots when they ask for help: a Grafana panel, an error dialog, a query result. Today the bot cannot see them. The Slack gateway only counts a message's files (`fileCount`, `src/gateway/slack.ts`), the O2 contract accepts `images` and ignores them (002 §1), the gateway models are declared `input: ["text"]` (`src/agent/models.ts`), and kb-collect / kb-files record "no OCR, images are not read" as a known limitation (001 §16). The bot then answers without the picture, as it did when a user's screenshot of an error was in the thread and the reply said it could not see it.
 
 This design lets an agent run take images from the question (Slack mention or DM, O2 panel paste) and, optionally, from earlier messages of the thread, and pass them to a vision-capable model.
 

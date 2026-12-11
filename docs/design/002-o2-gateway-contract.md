@@ -152,7 +152,7 @@ Both require `x-o2-agent-key` and use the §2 error body. Upstream does not pin 
 
 ## 6. How neotags fills the contract
 
-Choices the contract left to the gateway (`src/entries/o2.ts`, `o2-stream.ts`, `o2-events.ts`):
+Choices the contract left to the O2 entry (`src/entries/o2.ts`, `o2-stream.ts`, `o2-events.ts`):
 
 - **Title.** Written by code from the question (redacted, at most 60 characters), so it is also the first byte. No LLM call.
 - **Text.** Only the final answer streams: an investigation turn's text is either commentary before tool calls or a draft the final turn rewrites. So `message_delta` usually follows the last `tool_result`.
