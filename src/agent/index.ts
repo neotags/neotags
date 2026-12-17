@@ -54,11 +54,12 @@ export function agentChatRequest(
   model: { id: string },
   context: Parameters<StreamFn>[1],
   options: Parameters<StreamFn>[2],
-  o: { captureContent: boolean; effort?: string; phase?: string; attempt?: number; images?: number },
+  o: { captureContent: boolean; gateway?: string; effort?: string; phase?: string; attempt?: number; images?: number },
 ): ChatRequest {
   return {
     model: model.id,
     chain: "agent",
+    ...(o.gateway && { gateway: o.gateway }),
     ...(o.effort && { effort: o.effort }),
     purpose: "agent",
     ...(o.images && { images: o.images }),
@@ -73,7 +74,7 @@ export function agentChatRequest(
 }
 
 /** Each model turn of an agent loop becomes a chat span, like a PiLlmClient call; tool calls show in its reply. */
-export function tracedStreamFn(inner: StreamFn, opts: { captureContent: boolean; effort?: string }): StreamFn {
+export function tracedStreamFn(inner: StreamFn, opts: { captureContent: boolean; gateway?: string; effort?: string }): StreamFn {
   return async (model, context, options) => {
     const span = startChatSpan(agentChatRequest(model, context, options, opts));
     let stream: Awaited<ReturnType<StreamFn>>;
@@ -98,7 +99,8 @@ export function tracedStreamFn(inner: StreamFn, opts: { captureContent: boolean;
 
 /** A tool-using agent on the configured gateway. Every tool call passes `guard` first. */
 export function createAgent(cfg: Config, spec: AgentSpec, llmModels: LlmModels = createLlmModels(cfg)): Agent {
-  const effort = llmModels.policy.steps("agent")[0]?.effort;
+  const step = llmModels.policy.steps("agent")[0];
+  const effort = step?.effort;
   const level = thinkingLevel(effort);
   const tools = new ToolSpans({ captureContent: cfg.telemetry.captureContent });
   const agent = new Agent({
@@ -110,6 +112,7 @@ export function createAgent(cfg: Config, spec: AgentSpec, llmModels: LlmModels =
     },
     streamFn: tracedStreamFn(llmModels.models.streamSimple.bind(llmModels.models), {
       captureContent: cfg.telemetry.captureContent,
+      ...(step?.gateway && { gateway: step.gateway }),
       ...(effort && { effort }),
     }),
     beforeToolCall: toBeforeToolCall(spec.guard, (id, reason) => tools.denied(id, reason)),

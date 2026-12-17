@@ -1,11 +1,16 @@
 import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { calculateCost } from "@earendil-works/pi-ai";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CircuitBreaker, type BreakerState } from "../src/llm/breaker.js";
 import { ModelUnavailableError, PiLlmClient, createLlm, effortRequest, isRequestError, isTransientError, mergeBody } from "../src/llm/client.js";
 import { createLlmModels } from "../src/llm/models.js";
-import { loadConfig } from "../src/config/index.js";
+import { PiAgentRunner } from "../src/runs/pi-runner.js";
+import type { RunContext, RunInput } from "../src/runs/types.js";
+import { SkillPackIndex } from "../src/skillpacks/index.js";
+import { loadConfig, type Config } from "../src/config/index.js";
+import { say, scripted } from "./fake-stream.js";
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
 const cfgFor = (yaml: string, env: Record<string, string> = {}) => loadConfig({ ...base, NEOTAGS_CONFIG: "f", ...env }, () => yaml);
@@ -395,5 +400,435 @@ describe("chains against a fake gateway", () => {
     const r = await llm.chat(hi);
     expect(r.model).toBe("second");
     expect(gw.seen.map((b) => b.model)).toEqual(["first", "first", "second"]);
+  });
+});
+
+describe("extra gateways", () => {
+  const servers: Server[] = [];
+  afterEach(async () => {
+    await Promise.all(servers.map((s) => new Promise<void>((r) => s.close(() => r()))));
+    servers.length = 0;
+  });
+
+  /** OpenAI-compatible gateway recording each request's Authorization header and body. */
+  async function gateway() {
+    const seen: { auth?: string; model: string }[] = [];
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (d) => (body += d));
+      req.on("end", () => {
+        const b = JSON.parse(body) as Record<string, unknown>;
+        seen.push({ ...(req.headers.authorization && { auth: req.headers.authorization }), model: String(b.model) });
+        const chunks = [
+          { id: "c", object: "chat.completion.chunk", model: b.model, choices: [{ index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: null }] },
+          { id: "c", object: "chat.completion.chunk", model: b.model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } },
+        ];
+        res.writeHead(200, { "content-type": "text/event-stream" }).end(chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n");
+      });
+    });
+    servers.push(server);
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, seen };
+  }
+
+  const allOn = (entries: string) => ["agent", "job", "gate", "summary"].map((c) => `    ${c}: ${entries}\n`).join("");
+  const hi = [{ role: "user" as const, content: "hi" }];
+
+  it("gives a model its gateway's baseUrl, provider id, key and cost; others stay on the default gateway", async () => {
+    const def = await gateway();
+    const claude = await gateway();
+    const yaml = chains(`  gateways:
+    claude: { baseUrl: ${claude.url}, apiKeyEnv: LLM_CLAUDE_API_KEY }
+  models:
+    flash: { id: flash-model, thinkingLevelMap: { max: max } }
+    sonnet:
+      id: claude-sonnet
+      reasoning: true
+      thinkingLevelMap: { max: max }
+      gateway: claude
+      cost: { input: 2, output: 10, cacheRead: 0.1 }
+  chains:
+    agent: [{ model: sonnet, effort: high, finalEffort: max }]
+    job: [{ model: flash }]
+    gate: [{ model: flash }]
+    summary: [{ model: flash }]
+`).replace("http://gw.test/v1", def.url);
+    const c = cfgFor(yaml, { LLM_API_KEY: "def-key", LLM_CLAUDE_API_KEY: "claude-key" });
+    expect(c.secrets.gatewayKeys).toEqual({ claude: "claude-key" });
+
+    const g = createLlmModels(c);
+    expect(g.policy.steps("agent")[0]).toMatchObject({
+      key: "sonnet",
+      gateway: "claude",
+      model: {
+        id: "claude-sonnet",
+        provider: "gateway:claude",
+        baseUrl: claude.url,
+        cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 0 },
+      },
+    });
+    expect(g.policy.steps("job")[0]).toMatchObject({
+      gateway: "default",
+      model: { provider: "gateway", baseUrl: def.url, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+    });
+    expect(g.models.getProvider("gateway")?.getModels().map((m) => m.id)).toEqual(["flash-model"]);
+    expect(g.models.getProvider("gateway:claude")?.getModels().map((m) => m.id)).toEqual(["claude-sonnet"]);
+
+    const llm = createLlm(c, { llmModels: g });
+    await llm.chat(hi, { chain: "agent" });
+    await llm.chat(hi, { chain: "job" });
+    expect(claude.seen).toEqual([{ auth: "Bearer claude-key", model: "claude-sonnet" }]);
+    expect(def.seen).toEqual([{ auth: "Bearer def-key", model: "flash-model" }]);
+  });
+
+  it("uses the keyless placeholder for a default gateway without LLM_API_KEY", async () => {
+    const def = await gateway();
+    const c = cfgFor("llm:\n  baseUrl: " + def.url + "\n  model: m\n");
+    await createLlm(c).chat(hi);
+    expect(def.seen).toEqual([{ auth: "Bearer not-needed", model: "m" }]);
+  });
+
+  it("creates only providers for gateways some model uses", async () => {
+    const def = await gateway();
+    const claude = await gateway();
+    const yaml = chains(`  gateways:
+    claude: { baseUrl: ${claude.url}, apiKeyEnv: LLM_CLAUDE_API_KEY }
+    unused: { baseUrl: https://unused.example.com/v1, apiKeyEnv: LLM_UNUSED_API_KEY }
+  models:
+    sonnet: { id: claude-sonnet, gateway: claude }
+  chains:
+    agent: [{ model: sonnet }]
+    job: [{ model: sonnet }]
+    gate: [{ model: sonnet }]
+    summary: [{ model: sonnet }]
+`).replace("http://gw.test/v1", def.url);
+    const c = cfgFor(yaml, { LLM_CLAUDE_API_KEY: "claude-key" });
+    expect(c.secrets.gatewayKeys).toEqual({ claude: "claude-key" });
+    const g = createLlmModels(c);
+    expect(g.models.getProviders().map((p) => p.id)).toEqual(["gateway:claude"]);
+    expect(g.model).toMatchObject({ provider: "gateway:claude", baseUrl: claude.url });
+  });
+
+  it("accepts an unused gateway with no key env var", () => {
+    const c = cfgFor(chains(`  gateways:
+    claude: { baseUrl: https://claude-gw.example.com/v1, apiKeyEnv: LLM_CLAUDE_API_KEY }
+${flash}`));
+    expect(c.secrets.gatewayKeys).toEqual({});
+    expect(createLlmModels(c).policy.steps("agent")[0]).toMatchObject({ gateway: "default", model: { provider: "gateway", baseUrl: "http://gw.test/v1" } });
+  });
+
+  it("single-model setup ignores extra gateways and stays on the default gateway", () => {
+    const c = cfgFor(`llm:\n  baseUrl: http://gw.test/v1\n  model: m\n  gateways:\n    claude: { baseUrl: https://claude-gw.example.com/v1, apiKeyEnv: LLM_CLAUDE_API_KEY }\n`, { LLM_API_KEY: "k" });
+    expect(c.secrets.gatewayKeys).toEqual({});
+    const g = createLlmModels(c);
+    expect(g.models.getProviders().map((p) => p.id)).toEqual(["gateway"]);
+    for (const chain of ["agent", "job", "gate", "summary"] as const) {
+      expect(g.policy.steps(chain)[0]).toMatchObject({ gateway: "default", model: { baseUrl: "http://gw.test/v1", provider: "gateway", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } });
+    }
+  });
+
+  it("does not require a gateway key in the single-model setup, where llm.models is ignored", () => {
+    const c = cfgFor(`llm:
+  baseUrl: http://gw.test/v1
+  model: m
+  gateways:
+    claude: { baseUrl: https://claude-gw.example.com/v1, apiKeyEnv: LLM_CLAUDE_API_KEY }
+  models:
+    sonnet: { id: s, gateway: claude }
+`);
+    expect(c.secrets.gatewayKeys).toEqual({});
+    expect(createLlmModels(c).model).toMatchObject({ provider: "gateway", baseUrl: "http://gw.test/v1" });
+  });
+
+  it("rejects a model naming an unknown gateway, naming the path", () => {
+    const yaml = chains(`  models:
+    sonnet: { id: s, gateway: claude }
+  chains:
+    agent: [{ model: sonnet }]
+    job: [{ model: sonnet }]
+    gate: [{ model: sonnet }]
+    summary: [{ model: sonnet }]
+`);
+    expect(() => cfgFor(yaml)).toThrow(/sonnet[\s\S]*gateway[\s\S]*unknown gateway \\?"claude\\?" \(not in llm\.gateways\)/);
+  });
+
+  it("rejects a used gateway whose key env var is missing or empty, naming the path", () => {
+    const yaml = chains(`  gateways:
+    claude: { baseUrl: https://claude-gw.example.com/v1, apiKeyEnv: LLM_CLAUDE_API_KEY }
+  models:
+    sonnet: { id: s, gateway: claude }
+  chains:
+    agent: [{ model: sonnet }]
+    job: [{ model: sonnet }]
+    gate: [{ model: sonnet }]
+    summary: [{ model: sonnet }]
+`);
+    expect(() => cfgFor(yaml)).toThrow(/llm\.gateways\.claude\.apiKeyEnv: missing or empty env var LLM_CLAUDE_API_KEY/);
+    expect(() => cfgFor(yaml, { LLM_CLAUDE_API_KEY: "" })).toThrow(/llm\.gateways\.claude\.apiKeyEnv/);
+    expect(() => cfgFor(yaml, { LLM_CLAUDE_API_KEY: "k" })).not.toThrow();
+  });
+
+  it("validates gateway names, reserved 'default', baseUrl and apiKeyEnv", () => {
+    const gw = (name: string, body = "{ baseUrl: https://gw.example.com/v1, apiKeyEnv: LLM_GW_KEY }") =>
+      cfgFor(chains(`  gateways:\n    ${name}: ${body}\n`));
+    expect(() => gw("default")).toThrow(/default is reserved/);
+    expect(() => gw("Claude")).toThrow();
+    expect(() => gw("-claude")).toThrow();
+    expect(() => gw("claude", "{ baseUrl: not-a-url, apiKeyEnv: LLM_GW_KEY }")).toThrow();
+    expect(() => gw("claude", "{ baseUrl: https://gw.example.com/v1, apiKeyEnv: lower }")).toThrow();
+    expect(() => gw("claude", "{ baseUrl: https://gw.example.com/v1, apiKeyEnv: SLACK_BOT_TOKEN }")).toThrow(/LLM_/);
+    expect(() => gw("claude", "{ baseUrl: https://gw.example.com/v1, apiKeyEnv: LLM_ }")).toThrow();
+    expect(() => gw("claude", "{ baseUrl: https://gw.example.com/v1 }")).toThrow();
+    expect(() => gw("claude", "{ apiKeyEnv: LLM_GW_KEY }")).toThrow();
+    expect(() => gw("claude-2")).not.toThrow();
+  });
+
+  it("fills pi-ai Model.cost in USD per 1M tokens and prices usage accordingly", () => {
+    const c = cfgFor(chains(`  models:
+    sonnet:
+      id: claude-sonnet
+      cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 3 }
+  chains:
+    agent: [{ model: sonnet }]
+    job: [{ model: sonnet }]
+    gate: [{ model: sonnet }]
+    summary: [{ model: sonnet }]
+`));
+    const { model } = createLlmModels(c);
+    expect(model.cost).toMatchObject({ input: 2, output: 10, cacheRead: 0.1, cacheWrite: 3 });
+    const usage = { input: 1_000_000, output: 500_000, cacheRead: 2_000_000, cacheWrite: 100_000, totalTokens: 3_600_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+    const cost = calculateCost(model, usage);
+    expect(cost.input).toBeCloseTo(2);
+    expect(cost.output).toBeCloseTo(5);
+    expect(cost.cacheRead).toBeCloseTo(0.2);
+    expect(cost.cacheWrite).toBeCloseTo(0.3);
+    expect(cost.total).toBeCloseTo(7.5);
+  });
+
+});
+
+describe("per-model limits", () => {
+  const oneModel = (fields: string) => chains(`  models:
+    m: { id: m-model${fields ? `, ${fields}` : ""} }
+  chains:
+    agent: [{ model: m }]
+    job: [{ model: m }]
+    gate: [{ model: m }]
+    summary: [{ model: m }]
+`);
+  const allOn = (entries: string) => ["agent", "job", "gate", "summary"].map((c) => `    ${c}: ${entries}\n`).join("");
+  const hi = [{ role: "user" as const, content: "hi" }];
+
+  it("validates per-model maxTokens, contextWindow and temperature", () => {
+    for (const bad of [
+      "maxTokens: 0",
+      "maxTokens: -1",
+      "maxTokens: 1.5",
+      "contextWindow: 0",
+      "contextWindow: -10",
+      "contextWindow: 2.5",
+      "temperature: -0.1",
+      "temperature: 2.1",
+      'temperature: "0"',
+    ]) {
+      expect(() => cfgFor(oneModel(bad))).toThrow();
+    }
+    for (const ok of ["temperature: 0", "temperature: 2", "temperature: null", "maxTokens: 1", "contextWindow: 1"]) {
+      expect(() => cfgFor(oneModel(ok))).not.toThrow();
+    }
+  });
+
+  it("resolves per-model contextWindow, maxTokens and temperature over the globals, and falls back when unset", () => {
+    const c = cfgFor(chains(`  contextWindow: 64000
+  maxTokens: 4096
+  temperature: 0.4
+  models:
+    tuned: { id: tuned-model, contextWindow: 200000, maxTokens: 16384, temperature: 0 }
+    cold: { id: cold-model, temperature: null }
+    plain: { id: plain-model }
+  chains:
+    agent: [{ model: tuned }]
+    job: [{ model: cold }]
+    gate: [{ model: plain }]
+    summary: [{ model: plain }]
+`));
+    const { policy, model } = createLlmModels(c);
+    expect(model).toMatchObject({ contextWindow: 200000, maxTokens: 16384 });
+    expect(policy.steps("agent")[0]).toMatchObject({ temperature: 0, model: { id: "tuned-model", contextWindow: 200000, maxTokens: 16384 } });
+    expect(policy.steps("job")[0]!.temperature).toBeNull();
+    expect(policy.steps("job")[0]!.model).toMatchObject({ contextWindow: 64000, maxTokens: 4096 });
+    expect(policy.steps("summary")[0]).toMatchObject({ temperature: 0.4, model: { id: "plain-model", contextWindow: 64000, maxTokens: 4096 } });
+  });
+
+  it("single-model setup uses the global limits and temperature", () => {
+    const c = cfgFor("llm:\n  baseUrl: http://gw.test/v1\n  model: m\n  contextWindow: 32000\n  maxTokens: 2048\n  temperature: 0.5\n");
+    const { policy, model } = createLlmModels(c);
+    expect(model).toMatchObject({ contextWindow: 32000, maxTokens: 2048 });
+    for (const chain of ["agent", "job", "gate", "summary"] as const) expect(policy.steps(chain)[0]!.temperature).toBe(0.5);
+  });
+
+  it("caps one-shot budget widening at the picked model's maxTokens, not the global value", async () => {
+    const c = cfgFor(chains(`  maxTokens: 8192
+  models:
+    small: { id: small-model, maxTokens: 500 }
+  chains:
+${allOn("[{ model: small }]")}`));
+    const { policy } = createLlmModels(c);
+    const cut = { role: "assistant", content: [{ type: "text", text: "{cut" }], stopReason: "length", usage: { input: 1, output: 500 } } as never;
+    const ok = { role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop", usage: { input: 1, output: 1 } } as never;
+    const complete = vi.fn().mockResolvedValueOnce(cut).mockResolvedValueOnce(ok);
+    const client = new PiLlmClient({ complete, timeoutMs: 1000, maxRetries: 0, maxTokensCap: c.llm.maxTokens, policy });
+    expect((await client.chat(hi, { maxTokens: 200 })).text).toBe("ok");
+    expect(complete.mock.calls.map((call) => call[1].maxTokens)).toEqual([200, 500]);
+  });
+
+  it("clamps an initial maxTokens larger than the picked model's maxTokens", async () => {
+    const c = cfgFor(chains(`  maxTokens: 8192
+  models:
+    small: { id: small-model, maxTokens: 500 }
+  chains:
+${allOn("[{ model: small }]")}`));
+    const { policy } = createLlmModels(c);
+    const ok = { role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop", usage: { input: 1, output: 1 } } as never;
+    const complete = vi.fn().mockResolvedValue(ok);
+    const client = new PiLlmClient({ complete, timeoutMs: 1000, maxRetries: 0, maxTokensCap: c.llm.maxTokens, policy });
+    expect((await client.chat(hi, { maxTokens: 4000 })).text).toBe("ok");
+    expect(complete.mock.calls[0]![1].maxTokens).toBe(500);
+  });
+
+  describe("against a fake gateway", () => {
+    let server: Server | undefined;
+    afterEach(() => void server?.close());
+    async function fakeGateway() {
+      const seen: Record<string, unknown>[] = [];
+      server = createServer((req, res) => {
+        let body = "";
+        req.on("data", (d) => (body += d));
+        req.on("end", () => {
+          const b = JSON.parse(body) as Record<string, unknown>;
+          seen.push(b);
+          const chunks = [
+            { id: "c", object: "chat.completion.chunk", model: b.model, choices: [{ index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: null }] },
+            { id: "c", object: "chat.completion.chunk", model: b.model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } },
+          ];
+          res.writeHead(200, { "content-type": "text/event-stream" }).end(chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n");
+        });
+      });
+      await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
+      return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, seen };
+    }
+
+    it("sends the picked model's temperature on one-shot calls, omitting the field for null", async () => {
+      const gw = await fakeGateway();
+      const c = cfgFor(`llm:
+  baseUrl: ${gw.url}
+  temperature: 0.4
+  maxRetries: 0
+  models:
+    cold: { id: cold-model, temperature: null }
+    zero: { id: zero-model, temperature: 0 }
+    inherit: { id: inherit-model }
+  chains:
+    agent: [{ model: inherit }]
+    job: [{ model: inherit }]
+    gate: [{ model: cold }]
+    summary: [{ model: zero }]
+`);
+      const llm = createLlm(c);
+      await llm.chat(hi, { chain: "gate" });
+      await llm.chat(hi, { chain: "summary" });
+      await llm.chat(hi, { chain: "agent" });
+      expect(gw.seen[0]).not.toHaveProperty("temperature");
+      expect(gw.seen[1]).toMatchObject({ model: "zero-model", temperature: 0 });
+      expect(gw.seen[2]).toMatchObject({ model: "inherit-model", temperature: 0.4 });
+    });
+
+    it("agent runs send the picked model's temperature and use its maxTokens as the output ceiling", async () => {
+      const gw = await fakeGateway();
+      const config = (modelFields: string) =>
+        cfgFor(`llm:
+  baseUrl: ${gw.url}
+  temperature: 0.4
+  maxRetries: 0
+  models:
+    m: { id: m-model${modelFields ? `, ${modelFields}` : ""} }
+  chains:
+${allOn("[{ model: m }]")}`);
+      const index = new SkillPackIndex();
+      const input: RunInput = { source: "o2", sessionId: "s1", question: "hi" };
+      const run = async (c: Config) => {
+        const stream = scripted([say("ok")]);
+        const runner = new PiAgentRunner({
+          llmModels: createLlmModels(c),
+          index,
+          botName: "moose",
+          entries: {},
+          jobOnly: [],
+          firstTokenTimeoutMs: 1000,
+          maxRetries: 0,
+          charsPerToken: 4,
+          streamFn: stream,
+          sleep: async () => {},
+        });
+        const ctx: RunContext = {
+          runId: "r1",
+          signal: new AbortController().signal,
+          budget: { maxSteps: 3, softDeadline: Number.MAX_SAFE_INTEGER, maxInputTokens: 100_000 },
+          observer: {},
+        };
+        const out = await runner.run(input, ctx);
+        return { out, options: stream.calls[0]?.options };
+      };
+
+      const zero = await run(config("temperature: 0, maxTokens: 2048"));
+      expect(zero.options?.temperature).toBe(0);
+      expect(zero.out.usage.maxOutputTokens).toBe(2048);
+      const none = await run(config("temperature: null"));
+      expect(none.options).not.toHaveProperty("temperature");
+      expect(none.out.usage.maxOutputTokens).toBe(8192);
+      const inherited = await run(config(""));
+      expect(inherited.options?.temperature).toBe(0.4);
+
+      // Through the real pi-ai provider: the request body sends 0 and omits the field for null.
+      const real = cfgFor(`llm:
+  baseUrl: ${gw.url}
+  temperature: 0.4
+  maxRetries: 0
+  models:
+    zero: { id: zero-model, temperature: 0, maxTokens: 2048 }
+    cold: { id: cold-model, temperature: null }
+  chains:
+    agent: [{ model: zero }]
+    job: [{ model: cold }]
+    gate: [{ model: zero }]
+    summary: [{ model: zero }]
+`);
+      const llmModels = createLlmModels(real);
+      const runReal = async (source: RunInput["source"]) => {
+        const runner = new PiAgentRunner({
+          llmModels,
+          index,
+          botName: "moose",
+          entries: {},
+          jobOnly: [],
+          firstTokenTimeoutMs: 1000,
+          maxRetries: 0,
+          charsPerToken: 4,
+          sleep: async () => {},
+        });
+        const ctx: RunContext = {
+          runId: "r1",
+          signal: new AbortController().signal,
+          budget: { maxSteps: 3, softDeadline: Number.MAX_SAFE_INTEGER, maxInputTokens: 100_000 },
+          observer: {},
+        };
+        return runner.run({ ...input, source }, ctx);
+      };
+      expect((await runReal("o2")).state).toBe("done");
+      expect((await runReal("job")).state).toBe("done");
+      expect(gw.seen[0]).toMatchObject({ model: "zero-model", temperature: 0, max_completion_tokens: 2048 });
+      expect(gw.seen[1]).toMatchObject({ model: "cold-model" });
+      expect(gw.seen[1]).not.toHaveProperty("temperature");
+    });
   });
 });

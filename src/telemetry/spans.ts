@@ -18,6 +18,7 @@ import {
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { messageText, thinkingChars } from "../agent/message.js";
+import { recordLlmUsage } from "../entries/metrics.js";
 import { redact } from "../integrations/redact.js";
 import { PACKAGE_VERSION } from "../version.js";
 
@@ -191,6 +192,10 @@ export function recordedInput(req: Pick<ChatRequest, "system" | "messages">): Re
 
 export interface ChatRequest {
   model: string;
+  /** Gateway serving the model (an llm.gateways name, or "default"); absent means "default". */
+  gateway?: string;
+  /** The model has configured prices (llm.models.<key>.cost); unpriced models record no cost. */
+  priced?: boolean;
   /** llm.chains entry the model was picked from, and its reasoning effort. */
   chain?: string;
   effort?: string;
@@ -224,15 +229,24 @@ const FINISH: Partial<Record<AssistantMessage["stopReason"], string>> = { toolUs
  * latency.
  */
 export function startChatSpan(req: ChatRequest): Span {
-  return guarded(() => chatSpan(req), NOOP_SPAN);
+  const gateway = req.gateway ?? "default";
+  const meta = { model: req.model, gateway, ...(req.priced !== undefined && { priced: req.priced }) };
+  // On a tracing bug the span is lost, but closing it still needs the request's labels for /metrics.
+  const span = guarded((): Span | undefined => chatSpan(req), undefined) ?? trace.wrapSpanContext(INVALID_SPAN_CONTEXT);
+  chatMeta.set(span, meta);
+  return span;
 }
 
+const chatMeta = new WeakMap<Span, { model: string; gateway: string; priced?: boolean }>();
+
 function chatSpan(req: ChatRequest): Span {
+  const gateway = req.gateway ?? "default";
   const attributes: Attributes = {
     "gen_ai.operation.name": "chat",
     // The wire API, not the vendor: the gateway is OpenAI-compatible whatever model sits behind it.
     "gen_ai.system": "openai",
     "gen_ai.request.model": req.model,
+    "neotags.llm.gateway": gateway,
     ...(req.attempt !== undefined && { "neotags.llm.attempt": req.attempt }),
     ...(req.widened && { "neotags.llm.widened": true }),
     ...(req.phase && { "neotags.llm.phase": req.phase }),
@@ -282,6 +296,9 @@ function closeChatSpan(span: Span, outcome: ChatOutcome) {
   const { msg } = outcome;
   const finish = msg.rawStopReason ?? FINISH[msg.stopReason] ?? msg.stopReason;
   const thinking = thinkingChars(msg);
+  const meta = chatMeta.get(span);
+  // Unpriced models have no cost attribute or series; a provider-reported cost (OpenRouter) is real even if unpriced.
+  const costUsd = meta?.priced === true || msg.usage.cost?.totalFromProvider === true ? msg.usage.cost?.total : undefined;
   span.setAttributes({
     "gen_ai.response.model": msg.responseModel ?? msg.model,
     ...(msg.responseId && { "gen_ai.response.id": msg.responseId }),
@@ -290,7 +307,17 @@ function closeChatSpan(span: Span, outcome: ChatOutcome) {
     "gen_ai.usage.output_tokens": msg.usage.output,
     "llm.usage.total_tokens": msg.usage.totalTokens || msg.usage.input + msg.usage.output,
     ...(msg.usage.cacheRead > 0 && { "gen_ai.usage.cache_read.input_tokens": msg.usage.cacheRead }),
+    ...(typeof costUsd === "number" && { "neotags.llm.cost_usd": costUsd }),
     ...(thinking > 0 && { "neotags.llm.thinking_chars": thinking }),
+  });
+  recordLlmUsage({
+    model: meta?.model ?? msg.model,
+    gateway: meta?.gateway ?? "default",
+    input: msg.usage.input,
+    output: msg.usage.output,
+    cacheRead: msg.usage.cacheRead,
+    cacheWrite: msg.usage.cacheWrite,
+    costUsd,
   });
   if (outcome.captureContent) {
     span.setAttribute(

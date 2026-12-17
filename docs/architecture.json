@@ -226,6 +226,21 @@
       ]
     },
     {
+      "id": "llmgw2",
+      "type": "external",
+      "label": "LLM gateway (extra)",
+      "sublabel": "OpenAI-compatible · per model",
+      "tag": "optional",
+      "pos": [
+        1340,
+        690
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
       "id": "onyx",
       "type": "database",
       "label": "Onyx KB",
@@ -476,6 +491,14 @@
       "from": "llmclient",
       "to": "llm",
       "label": "chat",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "c7c",
+      "from": "llmclient",
+      "to": "llmgw2",
+      "label": "chat · per model gateway",
       "fromSide": "right",
       "toSide": "left"
     },

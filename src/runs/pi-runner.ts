@@ -4,7 +4,7 @@ import { context as otelContext } from "@opentelemetry/api";
 import type { Logger } from "pino";
 import { agentChatRequest, executedArgs, resultData, thinkingLevel, toBeforeToolCall, toolOutput, traceToolCalls, type ToolGuard } from "../agent/index.js";
 import { ModelUnavailableError, isRequestError } from "../llm/client.js";
-import type { LlmModels } from "../llm/models.js";
+import { isPriced, type LlmModels } from "../llm/models.js";
 import type { Effort } from "../config/index.js";
 import { answerLang } from "../lang.js";
 import { endChatSpan, startChatSpan, ToolSpans } from "../telemetry/spans.js";
@@ -105,7 +105,18 @@ export class PiAgentRunner implements AgentRunner {
       throw new RunError(new ModelUnavailableError(chain, last).message, "model_unavailable");
     }
     const { step, lease } = picked;
-    const usage = { inputTokens: 0, outputTokens: 0, stopReasons: {} as Record<string, number>, maxResponseOutputTokens: 0, maxOutputTokens: step.model.maxTokens };
+    const usage = {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      stopReasons: {} as Record<string, number>,
+      maxResponseOutputTokens: 0,
+      maxOutputTokens: step.model.maxTokens,
+    };
+    // The picked model's resolved temperature (number sends it, null sends none); fall back to the runner's
+    // global option only when a step carries no resolved value.
+    const resolvedTemperature = step.temperature !== undefined ? step.temperature : o.temperature;
     const stats = { steps: 0, toolCalls: 0, usage, model: step.model.id, ...(step.effort && { effort: step.effort }) };
 
     const packs = input.packs ?? o.entries[input.source] ?? [];
@@ -190,12 +201,15 @@ export class PiAgentRunner implements AgentRunner {
         ...(o.extraBody && { extraBody: o.extraBody }),
         ...(step.effortBody && { effortBody: step.effortBody }),
         effort: () => effortNow,
-        ...(o.temperature !== undefined && { temperature: o.temperature }),
+        ...(typeof resolvedTemperature === "number" && { temperature: resolvedTemperature }),
         ...(o.sleep && { sleep: o.sleep }),
         onAttemptError: (error, attempt, retrying) => o.log?.warn({ runId: ctx.runId, model: step.model.id, attempt, retrying, error }, "agent llm request failed"),
         // One chat span per gateway request: retries and the tool-less final turn each get their own.
         onAttempt: (attempt, request, options) => {
-          const span = startChatSpan(agentChatRequest(step.model, request, options, { captureContent, ...(effortNow && { effort: effortNow }), phase, attempt, ...(images && { images: images.length }) }));
+          const span = startChatSpan({
+            ...agentChatRequest(step.model, request, options, { captureContent, gateway: step.gateway, ...(effortNow && { effort: effortNow }), phase, attempt, ...(images && { images: images.length }) }),
+            priced: isPriced(step.model),
+          });
           return (msg) => endChatSpan(span, { msg, captureContent });
         },
       }),
@@ -260,6 +274,8 @@ export class PiAgentRunner implements AgentRunner {
           const out = m.usage?.output ?? 0;
           usage.inputTokens += m.usage?.input ?? 0;
           usage.outputTokens += out;
+          usage.cacheReadTokens += m.usage?.cacheRead ?? 0;
+          usage.cacheWriteTokens += m.usage?.cacheWrite ?? 0;
           usage.maxResponseOutputTokens = Math.max(usage.maxResponseOutputTokens, out);
           usage.stopReasons[m.stopReason] = (usage.stopReasons[m.stopReason] ?? 0) + 1;
           if (m.stopReason !== "error" && m.stopReason !== "aborted") answered = true;

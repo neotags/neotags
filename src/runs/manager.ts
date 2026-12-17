@@ -449,6 +449,8 @@ export class RunManager {
         toolCalls: result.toolCalls,
         inputTokens: result.usage.inputTokens,
         outputTokens: result.usage.outputTokens,
+        cacheReadTokens: result.usage.cacheReadTokens ?? 0,
+        cacheWriteTokens: result.usage.cacheWriteTokens ?? 0,
         ...(result.usage.stopReasons && { stopReasons: result.usage.stopReasons }),
         ...(result.usage.maxResponseOutputTokens !== undefined && { maxResponseOutputTokens: result.usage.maxResponseOutputTokens }),
         ...(result.usage.maxOutputTokens !== undefined && { maxOutputTokens: result.usage.maxOutputTokens }),

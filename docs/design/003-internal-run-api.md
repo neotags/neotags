@@ -187,6 +187,8 @@ The agent port (`o2Gateway.port`, 3001) serves `GET /metrics` in the Prometheus 
 | `neotags_run_capacity` | gauge | `pool` | `agent.concurrency.total`; `jobsApi.concurrency`, 0 with jobsApi off |
 | `neotags_draining` | gauge | | 1 from SIGTERM until exit |
 | `neotags_shared_state_errors_total` | counter | `op` (`dedupe` \| `session_lock`) | shared-state (Redis) errors the Pod fell back on (004 §4); 0 without `redis` |
+| `neotags_llm_tokens_total` | counter | `model`, `gateway` (`default` or an `llm.gateways` name), `kind` (`input` \| `output` \| `cache_read` \| `cache_write`) | tokens used by LLM calls on this Pod; `input` is uncached prompt tokens, cache hits are `cache_read`/`cache_write` |
+| `neotags_llm_cost_usd_total` | counter | `model`, `gateway` | LLM cost in USD, from `llm.models.<key>.cost`; only priced models add to it |
 
 With `admission.enabled` the page also carries the `neotags_admission_*` metrics (013 §5).
 

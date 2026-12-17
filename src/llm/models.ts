@@ -13,15 +13,24 @@ const KEYLESS_PLACEHOLDER = "not-needed";
 
 export type LlmModel = Model<"openai-completions">;
 
+/** True when the model has configured prices (any rate > 0); an unpriced model records no cost at all. */
+export function isPriced(model: Pick<LlmModel, "cost">): boolean {
+  return [model.cost, ...(model.cost.tiers ?? [])].some((r) => r.input > 0 || r.output > 0 || r.cacheRead > 0 || r.cacheWrite > 0);
+}
+
 /** One chain entry, resolved: the model to call, its reasoning effort, and its breaker (one per model, shared by chains). */
 export interface ChainStep {
   /** Key in llm.models ("default" / "router" in the single-model setup). */
   key: string;
   model: LlmModel;
+  /** Gateway name from llm.gateways, or "default" for llm.baseUrl / LLM_API_KEY. */
+  gateway: string;
   effort?: Effort;
   finalEffort?: Effort;
   /** Extra request fields per effort (llm.models.<key>.effortBody). */
   effortBody?: Partial<Record<Effort, Record<string, unknown>>>;
+  /** Resolved sampling temperature: number sends it, null sends none. */
+  temperature?: number | null;
   breaker: CircuitBreaker;
 }
 
@@ -74,6 +83,11 @@ interface ModelSpec {
   reasoning: boolean;
   vision: boolean;
   compat: Record<string, unknown>;
+  gateway: string;
+  cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  maxTokens: number;
+  contextWindow: number;
+  temperature?: number | null;
   thinkingLevelMap?: LlmModel["thinkingLevelMap"];
   effortBody?: ChainStep["effortBody"];
 }
@@ -92,6 +106,11 @@ function resolve(llm: Config["llm"]): { specs: Map<string, ModelSpec>; chains: R
         reasoning: m.reasoning ?? llm.reasoning,
         vision: m.vision ?? llm.vision,
         compat: { ...compat, ...defined(m.compat ?? {}) },
+        gateway: m.gateway ?? "default",
+        cost: m.cost,
+        maxTokens: m.maxTokens ?? llm.maxTokens,
+        contextWindow: m.contextWindow ?? llm.contextWindow,
+        temperature: m.temperature !== undefined ? m.temperature : llm.temperature,
         ...(m.thinkingLevelMap && { thinkingLevelMap: m.thinkingLevelMap }),
         ...(m.effortBody && { effortBody: m.effortBody }),
       });
@@ -101,9 +120,13 @@ function resolve(llm: Config["llm"]): { specs: Map<string, ModelSpec>; chains: R
   if (!llm.model) {
     throw new Error("llm.model is not set (config file `llm.model` or env LLM_MODEL), and neither is llm.chains");
   }
-  const specs = new Map<string, ModelSpec>([["default", { id: llm.model, reasoning: llm.reasoning, vision: llm.vision, compat }]]);
+  const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  const defaults = { reasoning: llm.reasoning, vision: llm.vision, compat, gateway: "default", cost: zeroCost, maxTokens: llm.maxTokens, contextWindow: llm.contextWindow, temperature: llm.temperature };
+  const specs = new Map<string, ModelSpec>([["default", { id: llm.model, ...defaults }]]);
   const gate = llm.routerModel && llm.routerModel !== llm.model ? "router" : "default";
-  if (llm.routerModel && gate === "router") specs.set("router", { id: llm.routerModel, reasoning: llm.reasoning, vision: llm.vision, compat });
+  if (llm.routerModel && gate === "router") {
+    specs.set("router", { id: llm.routerModel, ...defaults });
+  }
   const only = (model: string): ChainEntry[] => [{ model }];
   return { specs, chains: { agent: only("default"), job: only("default"), gate: only(gate), summary: only("default") } };
 }
@@ -115,17 +138,21 @@ export function createLlmModels(cfg: Config, opts: LlmModelsOptions = {}): LlmMo
   const b = llm.failover.breaker;
   const byKey = new Map<string, { model: LlmModel; spec: ModelSpec; breaker: CircuitBreaker }>();
   for (const [key, spec] of specs) {
+    // loadConfig rejects a model naming a gateway absent from llm.gateways, so a non-default gateway always exists.
+    const gw = spec.gateway === "default" ? undefined : llm.gateways[spec.gateway]!;
+    const providerId = spec.gateway === "default" ? GATEWAY_PROVIDER : `${GATEWAY_PROVIDER}:${spec.gateway}`;
+    const baseUrl = gw?.baseUrl ?? llm.baseUrl;
     const model: LlmModel = {
       id: spec.id,
       name: spec.id,
       api: "openai-completions",
-      provider: GATEWAY_PROVIDER,
-      baseUrl: llm.baseUrl,
+      provider: providerId,
+      baseUrl,
       reasoning: spec.reasoning,
       input: spec.vision ? ["text", "image"] : ["text"],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: llm.contextWindow,
-      maxTokens: llm.maxTokens,
+      cost: spec.cost,
+      contextWindow: spec.contextWindow,
+      maxTokens: spec.maxTokens,
       ...(Object.keys(spec.compat).length > 0 && { compat: spec.compat }),
       ...(spec.thinkingLevelMap && { thinkingLevelMap: spec.thinkingLevelMap }),
     };
@@ -148,6 +175,8 @@ export function createLlmModels(cfg: Config, opts: LlmModelsOptions = {}): LlmMo
       return {
         key: e.model,
         model: m.model,
+        gateway: m.spec.gateway,
+        ...(m.spec.temperature !== undefined && { temperature: m.spec.temperature }),
         breaker: m.breaker,
         ...(e.effort && { effort: e.effort }),
         ...(e.finalEffort && { finalEffort: e.finalEffort }),
@@ -156,22 +185,36 @@ export function createLlmModels(cfg: Config, opts: LlmModelsOptions = {}): LlmMo
     });
   }
 
-  const provider = createProvider({
-    id: GATEWAY_PROVIDER,
-    name: "LLM gateway",
-    baseUrl: llm.baseUrl,
-    // Bearer key from LLM_API_KEY. pi-ai refuses to call a provider without any key, so a keyless
-    // gateway gets a placeholder, which such gateways ignore.
-    auth: {
-      apiKey: {
-        name: "LLM gateway",
-        resolve: async () => ({ auth: { apiKey: secrets.llmApiKey || KEYLESS_PLACEHOLDER } }),
-      },
-    },
-    models: [...byKey.values()].map((m) => m.model),
-    api: openAICompletionsApi(),
-  });
+  // One provider per gateway some model uses; unused gateways get none. Bearer keys come from env
+  // (LLM_API_KEY for the default, gatewayKeys for the rest). pi-ai refuses to call a provider without
+  // any key, so a keyless default gateway gets a placeholder, which such gateways ignore. A named gateway
+  // requires its key: loadConfig requires it for every used gateway, and a hand-built config fails clearly here.
   const models = createModels();
-  models.setProvider(provider);
+  const byGateway = new Map<string, LlmModel[]>();
+  for (const { model, spec } of byKey.values()) {
+    const list = byGateway.get(spec.gateway);
+    if (list) list.push(model);
+    else byGateway.set(spec.gateway, [model]);
+  }
+  for (const [name, gatewayModels] of byGateway) {
+    const baseUrl = name === "default" ? llm.baseUrl : llm.gateways[name]!.baseUrl;
+    const gatewayKey = name === "default" ? undefined : secrets.gatewayKeys[name];
+    if (name !== "default" && !gatewayKey) throw new Error(`llm.gateways.${name}.apiKeyEnv: missing key for gateway "${name}"`);
+    const apiKey = name === "default" ? secrets.llmApiKey || KEYLESS_PLACEHOLDER : gatewayKey!;
+    const provider = createProvider({
+      id: name === "default" ? GATEWAY_PROVIDER : `${GATEWAY_PROVIDER}:${name}`,
+      name: name === "default" ? "LLM gateway" : `LLM gateway ${name}`,
+      baseUrl,
+      auth: {
+        apiKey: {
+          name: name === "default" ? "LLM gateway" : `LLM gateway ${name}`,
+          resolve: async () => ({ auth: { apiKey } }),
+        },
+      },
+      models: gatewayModels,
+      api: openAICompletionsApi(),
+    });
+    models.setProvider(provider);
+  }
   return { models, policy: new ModelPolicy(steps), model: steps.agent[0]!.model, routerModel: steps.gate[0]!.model };
 }

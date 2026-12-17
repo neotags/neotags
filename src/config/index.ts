@@ -43,15 +43,41 @@ const compatSchema = z.object({
     .optional(),
 });
 
+const gatewayName = z
+  .string()
+  .regex(/^[a-z][a-z0-9-]*$/, "lowercase letters, digits and dashes")
+  .refine((n) => n !== "default", "default is reserved: the base gateway");
+const gatewaySchema = z.object({
+  baseUrl: z.string().url(),
+  // Env var holding the gateway's key; keys never come from the config file. Only LLM_* names may be referenced.
+  apiKeyEnv: z.string().regex(/^LLM_[A-Z0-9_]+$/, "an LLM_ prefixed env var name (LLM_[A-Z0-9_]+)"),
+});
+
 const modelSchema = z.object({
   // Model id on the gateway.
   id: z.string().min(1),
   // Only OpenAI-compatible gateways today; the field is here so another API is a config change.
   api: z.literal("openai-completions").default("openai-completions"),
+  // Extra gateway in llm.gateways; unset: llm.baseUrl and LLM_API_KEY.
+  gateway: z.string().min(1).optional(),
+  // USD per 1M tokens (pi-ai's Model.cost unit); default all 0.
+  cost: z
+    .object({
+      input: z.number().nonnegative().default(0),
+      output: z.number().nonnegative().default(0),
+      cacheRead: z.number().nonnegative().default(0),
+      cacheWrite: z.number().nonnegative().default(0),
+    })
+    .prefault({}),
   // Defaults to llm.reasoning. A chain entry with an effort other than "none" needs a reasoning model.
   reasoning: z.boolean().optional(),
   // Takes image input (OpenAI-style image_url parts). Defaults to llm.vision. Not detected: the operator's claim.
   vision: z.boolean().optional(),
+  // Per-model overrides of llm.contextWindow / llm.maxTokens; unset falls back to the global value.
+  contextWindow: z.number().int().positive().optional(),
+  maxTokens: z.number().int().positive().optional(),
+  // Per-model sampling temperature; null sends none. Unset falls back to llm.temperature.
+  temperature: z.number().min(0).max(2).nullable().optional(),
   // Merged over llm.compat.
   compat: compatSchema.optional(),
   // Gateway value per pi-ai thinking level, e.g. { max: max } to allow "max"; null marks a level unsupported.
@@ -171,6 +197,8 @@ const fileSchema = z.object({
       model: z.string().min(1).optional(),
       // Optional smaller/faster model (same gateway and key) for intent routing; defaults to `model`.
       routerModel: z.string().min(1).optional(),
+      // Extra OpenAI-compatible gateways, referenced by a model's `gateway` (never named "default").
+      gateways: z.record(gatewayName, gatewaySchema).default({}),
       // Models on the gateway, by a local key that chains refer to.
       models: z.record(z.string().min(1), modelSchema).default({}),
       // Models per use, tried in order (the next one when a model's breaker is open). Unset: built from
@@ -227,6 +255,15 @@ const fileSchema = z.object({
       charsPerToken: z.number().positive().default(4),
     })
     .superRefine((llm, ctx) => {
+      for (const [key, m] of Object.entries(llm.models)) {
+        if (m.gateway !== undefined && !Object.hasOwn(llm.gateways, m.gateway)) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["models", key, "gateway"],
+            message: `unknown gateway "${m.gateway}" (not in llm.gateways)`,
+          });
+        }
+      }
       for (const name of CHAINS) {
         (llm.chains?.[name] ?? []).forEach((entry, i) => {
           const path = ["chains", name, i, "model"];
@@ -695,6 +732,8 @@ export interface Secrets {
   jira?: { email?: string; token: string };
   /** Bearer key for the LLM gateway; optional for gateways that need none. */
   llmApiKey?: string;
+  /** Keys of extra LLM gateways (llm.gateways.<name>.apiKeyEnv), by gateway name; never from the config file. */
+  gatewayKeys: Record<string, string>;
   /** Shared secret O2 sends as x-o2-agent-key; required when o2Gateway is enabled. */
   o2AgentKey?: string;
   /** Bearer key of each jobsApi caller (from its keyFromEnv); set when jobsApi is enabled. */
@@ -728,7 +767,11 @@ export function llmConfigured(llm: Config["llm"]): boolean {
   return llm.chains !== undefined || llm.model !== undefined;
 }
 
-/** Prompt budget in tokens: the explicit setting, else half the context window minus the summary output. */
+/**
+ * Prompt budget in tokens: the explicit setting, else half the context window minus the summary output.
+ * Global by design: skill prompts are sized before a chain picks a model (the summary chain may fail over);
+ * per-model contextWindow overrides apply to the model itself (pi-ai clamps each reply to it).
+ */
 export function inputBudgetTokens(llm: Config["llm"]): number {
   return llm.summarizeMaxInputTokens ?? Math.max(1000, Math.floor(llm.contextWindow / 2) - llm.outputTokens.summary);
 }
@@ -781,6 +824,18 @@ export function loadConfig(
     skills: { ...raw.skills, ...skillsEnv },
     telemetry: { ...raw.telemetry, ...telemetryEnv },
   });
+  // Only gateways a model of llm.chains uses need a key; a gateway no chain model reaches (including in the
+  // single-model setup, which ignores llm.models) may have none.
+  const gatewayKeys: Record<string, string> = {};
+  for (const [name, gw] of Object.entries(file.llm.gateways)) {
+    const usedBy = file.llm.chains ? Object.entries(file.llm.models).find(([, m]) => m.gateway === name)?.[0] : undefined;
+    const key = env[gw.apiKeyEnv];
+    if (key) {
+      gatewayKeys[name] = key;
+    } else if (usedBy !== undefined) {
+      throw new Error(`llm.gateways.${name}.apiKeyEnv: missing or empty env var ${gw.apiKeyEnv} (used by llm.models.${usedBy}.gateway)`);
+    }
+  }
   const o2AgentKey = file.o2Gateway.enabled ? required(env, "O2_AGENT_API_KEY") : undefined;
   const jobKeyMap = file.jobsApi.enabled ? jobKeys(env, file.jobsApi.callers, o2AgentKey) : undefined;
   // Not required: without them the bot still starts (Slack, O2), and Confluence targets fail with an owner notice.
@@ -794,6 +849,7 @@ export function loadConfig(
       onyxApiKey: env.ONYX_API_KEY,
       ...(file.jira.baseUrl && { jira: { ...(file.jira.flavor === "cloud" && { email: required(env, "JIRA_EMAIL") }), token: required(env, "JIRA_API_TOKEN") } }),
       llmApiKey: env.LLM_API_KEY || undefined,
+      gatewayKeys,
       o2AgentKey,
       jobKeys: jobKeyMap,
       admissionKey: file.admission.enabled ? admissionKey(env, file.admission.keyFromEnv, [o2AgentKey, ...Object.values(jobKeyMap ?? {})]) : undefined,

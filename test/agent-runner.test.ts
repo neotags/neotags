@@ -78,7 +78,7 @@ describe("PiAgentRunner", () => {
     const { ctx, deltas } = ctxFor();
     const out = await runner.run(input, ctx);
     expect(out).toMatchObject({ state: "done", answer: "It is the deploy.", steps: 0, toolCalls: 0, model: "flash-model", effort: "high" });
-    expect(out.usage).toEqual({ inputTokens: 100, outputTokens: 10, stopReasons: { stop: 1 }, maxResponseOutputTokens: 10, maxOutputTokens: 8192 });
+    expect(out.usage).toEqual({ inputTokens: 100, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, stopReasons: { stop: 1 }, maxResponseOutputTokens: 10, maxOutputTokens: 8192 });
     expect(deltas.join("")).toBe("It is the deploy.");
     expect(stream.calls).toHaveLength(1);
     expect(stream.calls[0]!.options?.reasoning).toBe("high");
@@ -113,7 +113,7 @@ describe("PiAgentRunner", () => {
     expect(last).toContain("SELECT ..."); // the tool output reached the model
     expect(last).toContain("Write the final answer");
     // Each response's stop reason is counted: two tool-less turns and one that called a tool.
-    expect(out.usage).toEqual({ inputTokens: 300, outputTokens: 30, stopReasons: { toolUse: 1, stop: 2 }, maxResponseOutputTokens: 10, maxOutputTokens: 8192 });
+    expect(out.usage).toEqual({ inputTokens: 300, outputTokens: 30, cacheReadTokens: 0, cacheWriteTokens: 0, stopReasons: { toolUse: 1, stop: 2 }, maxResponseOutputTokens: 10, maxOutputTokens: 8192 });
   });
 
   it("skips the final turn without finalEffort", async () => {

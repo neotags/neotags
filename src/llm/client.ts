@@ -2,7 +2,7 @@ import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
 import type { ChainName, Config, Effort } from "../config/index.js";
 import { endChatSpan, recordedInput, startChatSpan } from "../telemetry/spans.js";
 import { thinkingChars } from "../agent/message.js";
-import { createLlmModels, type ChainStep, type LlmModels, type ModelPolicy } from "./models.js";
+import { createLlmModels, isPriced, type ChainStep, type LlmModels, type ModelPolicy } from "./models.js";
 
 export interface ChatMessage {
   role: "system" | "user";
@@ -80,13 +80,13 @@ export interface LlmDeps {
   sleep?: (ms: number) => Promise<void>;
   /** Clock for the call's deadline (default Date.now); tests pass a fake one together with `sleep`. */
   now?: () => number;
-  /** Upper bound when a call is retried with a larger output budget (llm.maxTokens). */
+  /** Upper bound when a call is retried with a larger output budget; the picked model's maxTokens wins when present. */
   maxTokensCap?: number;
   /** Extra fields merged into every request body (llm.extraBody), e.g. to switch off thinking on a gateway. */
   extraBody?: Record<string, unknown>;
   /** Output budget per purpose (llm.outputTokens). */
   outputTokens?: Partial<Record<Purpose, number>>;
-  /** Default sampling temperature (llm.temperature); undefined sends none, leaving the gateway's default. */
+  /** Default sampling temperature (llm.temperature); undefined sends none, leaving the gateway's default. The picked model's resolved temperature wins over this. */
   temperature?: number;
   /** Picks the model and effort per call and tracks failures; without it every call goes to `complete` as is. */
   policy?: Pick<ModelPolicy, "pick"> & Partial<Pick<ModelPolicy, "steps">>;
@@ -150,7 +150,6 @@ export class PiLlmClient implements LlmClient {
 
     const chain = opts.chain ?? this.d.chain ?? (opts.purpose ? PURPOSE_CHAIN[opts.purpose] : "summary");
     let budget = opts.maxTokens ?? (opts.purpose ? this.d.outputTokens?.[opts.purpose] : undefined);
-    const temperature = opts.temperature ?? this.d.temperature;
     // One model per call, so the breaker counts failed calls, not retries; a later call moves on to the next
     // model of the chain once this one's breaker opens.
     const picked = this.d.policy?.pick(chain);
@@ -159,6 +158,12 @@ export class PiLlmClient implements LlmClient {
       throw new ModelUnavailableError(chain, lastError);
     }
     const step = picked?.step;
+    // A model's output limit wins over the caller's budget: never ask for more tokens than it accepts.
+    if (budget !== undefined && step?.model.maxTokens !== undefined && budget > step.model.maxTokens) budget = step.model.maxTokens;
+    // Explicit call option > the picked model's resolved temperature > the client's global fallback.
+    // null (or undefined) omits the field so the gateway's default applies.
+    const resolvedTemperature = opts.temperature ?? (step?.temperature !== undefined ? step.temperature : this.d.temperature);
+    const temperature = typeof resolvedTemperature === "number" ? resolvedTemperature : undefined;
     const { reasoningEffort, body } = effortRequest(step);
     const extra = mergeBody(this.d.extraBody, body);
     const hasExtra = Object.keys(extra).length > 0;
@@ -184,6 +189,7 @@ export class PiLlmClient implements LlmClient {
         attempts++;
         const span = startChatSpan({
           model: step?.model.id ?? "unknown",
+          ...(step && { gateway: step.gateway, priced: isPriced(step.model) }),
           chain,
           ...(step?.effort && { effort: step.effort }),
           ...(opts.purpose && { purpose: opts.purpose }),
@@ -239,7 +245,7 @@ export class PiLlmClient implements LlmClient {
         outcome = "success"; // the model answered, even if the answer turns out unusable below
         // A reasoning model spends the output budget thinking: the reply has no answer, or one cut off by the
         // limit. Retry once with more room (not counted against the transient-error retries).
-        const cap = this.d.maxTokensCap;
+        const cap = step?.model.maxTokens ?? this.d.maxTokensCap;
         if ((!text || msg.stopReason === "length") && !widened && budget !== undefined && cap !== undefined && budget < cap) {
           widened = true;
           budget = Math.min(Math.max(budget * 4, 1024), cap);

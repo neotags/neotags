@@ -134,8 +134,13 @@ export interface RunLimits {
 }
 
 export interface RunUsage {
+  /** Uncached prompt tokens (pi-ai usage.input); cache reads and writes are counted separately below. */
   inputTokens: number;
   outputTokens: number;
+  /** Prompt tokens read from the provider's prompt cache (pi-ai usage.cacheRead). */
+  cacheReadTokens?: number;
+  /** Prompt tokens written to the provider's prompt cache (pi-ai usage.cacheWrite). */
+  cacheWriteTokens?: number;
   /**
    * How the model's responses ended, counted by stop reason (`toolUse`, `stop`, `length`: it hit the output cap,
    * `error`, `aborted`), the largest response's output tokens and the output cap they ran under: so a run that ran

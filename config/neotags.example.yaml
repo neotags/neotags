@@ -48,6 +48,10 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
   # vision: false                      # the models take image input (default of models.<key>.vision)
   # routerModel: <fast model>          # or env LLM_ROUTER_MODEL; smaller/faster model for intent routing
   #                                    # (same gateway and key). Defaults to `model`.
+  # gateways:                          # extra OpenAI-compatible gateways; a model picks one with `gateway: <name>`
+  #   claude:                          # name: lowercase letters, digits and dashes ("default" is llm.baseUrl)
+  #     baseUrl: https://claude-gw.example.com/v1
+  #     apiKeyEnv: LLM_CLAUDE_API_KEY  # env var holding this gateway's key, LLM_ prefix (keys never in this file)
   # Models per use with a reasoning effort each (replaces model / routerModel when set). Chains: agent
   # (tool-using runs), job (scheduled judgements), gate (fast decisions: intent routing, alert admission), summary (summaries,
   # kb-ask answers). Entries are tried in order; one whose breaker is open is skipped. effort: none | low |
@@ -57,6 +61,9 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
   #     id: <gateway model id>
   #     reasoning: true
   #     vision: true                   # takes images (default llm.vision); needed by agent.images, see below
+  #     contextWindow: 128000          # overrides llm.contextWindow for this model
+  #     maxTokens: 8192                # overrides llm.maxTokens for this model
+  #     temperature: 0                 # overrides llm.temperature; null = send none
   #     compat: { thinkingFormat: deepseek, supportsReasoningEffort: true }   # how the effort is sent (pi-ai)
   #     thinkingLevelMap: { max: max }   # gateway value per level (null = unsupported); agents need "max" mapped
   #     effortBody: { none: { chat_template_kwargs: { enable_thinking: false } } }   # extra fields per effort

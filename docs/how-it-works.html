@@ -299,7 +299,7 @@ html { scroll-padding-top: 64px; }
   <section class="doc" id="how" aria-labelledby="how-h">
     <h2 id="how-h"><a class="anchor" href="#how">How it works</a></h2>
     <p class="lede">What happens inside each box, for the questions that come after the diagram. Each part names the code it comes from.</p>
-    <ul class="subnav"><li><a href="#slack">Slack: how events get in</a></li><li><a href="#sessions">Conversations and isolation</a></li><li><a href="#agent-run">Inside an agent run</a></li><li><a href="#guards">Guards</a></li><li><a href="#secrets">Keys and secrets</a></li></ul>
+    <ul class="subnav"><li><a href="#slack">Slack: how events get in</a></li><li><a href="#sessions">Conversations and isolation</a></li><li><a href="#agent-run">Inside an agent run</a></li><li><a href="#guards">Guards</a></li><li><a href="#secrets">Keys and secrets</a></li><li><a href="#llm-gateways">LLM gateways and cost</a></li></ul>
 
     <section class="sub" id="slack" aria-labelledby="slack-h">
       <h3 id="slack-h"><a class="anchor" href="#slack">Slack: how events get in</a></h3>
@@ -357,10 +357,23 @@ html { scroll-padding-top: 64px; }
             <tr><td><code>O2_AGENT_API_KEY</code></td><td>O2 panel entry</td><td>The OpenObserve panel to Moose</td></tr>
             <tr><td>Internal API keys</td><td>Routines' CronJobs; alert admission (<code>O2_ADMISSION_KEY</code>)</td><td>The caller inside the cluster to Moose</td></tr>
             <tr><td><code>ONYX_API_KEY</code>, <code>LLM_API_KEY</code></td><td>Knowledge base; LLM gateway</td><td>Moose to those services</td></tr>
+            <tr><td>Extra gateway keys</td><td>Each <code>llm.gateways.&lt;name&gt;.apiKeyEnv</code> names an env var in the Secret, with the <code>LLM_</code> prefix (<code>^LLM_[A-Z0-9_]+$</code>); the chart exposes every key in the Secret to the container through <code>envFrom</code></td><td>Moose to that LLM gateway</td></tr>
             <tr><td><code>JIRA_API_TOKEN</code>, <code>JIRA_EMAIL</code> (Cloud)</td><td>Jira tickets (<code>jira.baseUrl</code>)</td><td>Moose to Jira, as a service account</td></tr>
           </tbody>
         </table></div>
         <p class="src">All come from the <code>neotags-secrets</code> Kubernetes Secret; see <code>deploy/helm/neotags/values.yaml</code>.</p>
+    </section>
+    <section class="sub" id="llm-gateways" aria-labelledby="llm-gateways-h">
+      <h3 id="llm-gateways-h"><a class="anchor" href="#llm-gateways">LLM gateways and cost</a></h3>
+<ul>
+          <li><b>Default gateway.</b> <code>llm.baseUrl</code> (or <code>LLM_BASE_URL</code>) with key <code>LLM_API_KEY</code> (optional if the gateway needs none). A model without <code>gateway</code> uses it, as before.</li>
+          <li><b>Extra gateways, per model.</b> <code>llm.gateways.&lt;name&gt;</code> takes <code>baseUrl</code> (required URL) and <code>apiKeyEnv</code> (required env var name). Names match <code>^[a-z][a-z0-9-]*$</code>; <code>default</code> is reserved. A model in <code>llm.models</code> opts in with <code>gateway: &lt;name&gt;</code>.</li>
+          <li><b>Keys only from env.</b> The config file never holds a key. Startup fails when a model names a gateway not in <code>llm.gateways</code>, or when a gateway some model uses has an empty or missing key env var. An unused gateway needs no key.</li>
+          <li><b>Providers and failover.</b> Each gateway actually used gets its own provider and key; the default keeps the keyless placeholder behaviour. Chains, circuit breakers and failover still work per model, so a failing model fails over to the next model in the chain, even on another gateway.</li>
+          <li><b>Cost.</b> <code>llm.models.&lt;key&gt;.cost</code> is optional, USD per 1M tokens (<code>input</code>, <code>output</code>, <code>cacheRead</code>, <code>cacheWrite</code>), default all 0. It fills the model's price in the LLM client.</li>
+          <li><b>Kubernetes.</b> Put extra gateway keys in <code>neotags-secrets</code>; the chart exposes every key in that Secret to the <code>neotags</code> container (<code>envFrom: secretRef</code>), so no chart value is needed. Name each key with the <code>LLM_</code> prefix (<code>apiKeyEnv</code> must match <code>^LLM_[A-Z0-9_]+$</code>).</li>
+        </ul>
+        <p class="src">Code: <code>src/config/index.ts</code> (<code>llm.gateways</code>, <code>llm.models</code>), <code>src/llm/models.ts</code>.</p>
     </section>
   </section>
 
@@ -699,7 +712,7 @@ const NODES = {
 
   // services
   llm:    { col: "svc", kind: "ext", name: "LLM gateway", sub: "OpenAI-compatible models",
-            what: "The remote OpenAI-compatible endpoint used for routing, summaries, answers, alert admission and agent runs. Moose keeps a chain of models per use and switches to the next one when a model keeps failing (circuit breaker)." },
+            what: "The remote OpenAI-compatible endpoint used for routing, summaries, answers, alert admission and agent runs. Moose keeps a chain of models per use and switches to the next one when a model keeps failing (circuit breaker). A model can use an optional extra gateway (<code>llm.gateways</code>), each with its own URL and key env var." },
   onyx:   { col: "svc", kind: "store", name: "Onyx knowledge base", sub: "save + search",
             what: "Where saved team knowledge lives. Searched when someone asks a question." },
   mcp:    { col: "svc", kind: "ext", name: "MCP tool servers", sub: "OpenObserve logs · metrics · alerts",
